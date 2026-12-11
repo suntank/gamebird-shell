@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <iomanip>
+#include <iterator>
 #include <sstream>
 #include <unistd.h>
 
@@ -124,6 +125,32 @@ void AppendRetroArchConfig(std::vector<std::string>& argv, const std::string& pa
   argv = std::move(clean);
 }
 
+bool SelectN64FastMode(const std::string& db_path, EffectiveLaunch& launch, bool requested) {
+  const char* selected = std::getenv("GAMEBIRD_N64_FAST_ROM");
+  if (!requested && (!selected || launch.info.rom_path != selected)) return false;
+  if (launch.info.system_id != "n64" || launch.info.launch_type != "retroarch" ||
+      fs::path(launch.effective_core).filename() != "mupen64plus_libretro.so") return false;
+
+  // Only the original -L template is supported. Preserve explicit overrides.
+  auto flag = std::find(launch.argv.begin(), launch.argv.end(), "-L");
+  if (!launch.merged_override.core_path.empty() || flag == launch.argv.end() ||
+      std::next(flag) == launch.argv.end() || *std::next(flag) != launch.effective_core) return false;
+  const char* path = std::getenv("GAMEBIRD_N64_FAST_CORE");
+  const fs::path core = path && *path ? fs::path(path) :
+      fs::path(launch.effective_core).parent_path() / "mupen64plus_gbfast_libretro.so";
+  std::error_code ec;
+  if (!core.is_absolute() || core.extension() != ".so" || !NonemptyFile(core) ||
+      !std::ifstream(core) || fs::equivalent(core, launch.effective_core, ec)) return false;
+
+  *std::next(flag) = core.string();
+  launch.effective_core = core.string();
+  launch.core_source = "N64 Fast Mode";
+  // PlaySession creates this per-ROM, per-core directory before exec.
+  launch.environment["GAMEBIRD_N64_SHADER_KEYS"] =
+      (ContinueDirectory(db_path, launch) / "combiner.keys").string();
+  return true;
+}
+
 PlaySession::~PlaySession() {
   if (!staging_.empty()) { std::error_code ec; fs::remove_all(staging_, ec); }
 }
@@ -181,6 +208,15 @@ bool PlaySession::Prepare(const std::string& db_path, const EffectiveLaunch& lau
   config += "savestates_in_content_dir = \"false\"\nauto_overrides_enable = \"false\"\n";
   std::ostringstream location;
   location << "savestate_directory = " << std::quoted(staging_.string()) << '\n';
+  if (launch.environment.contains("GAMEBIRD_N64_SHADER_KEYS")) {
+    // The experimental build must never share cartridge saves with the original.
+    const auto sram = directory_ / "sram";
+    fs::create_directories(sram, ec);
+    if (ec) { error = ec.message(); return false; }
+    location << "savefile_directory = " << std::quoted(sram.string()) << '\n'
+             << "savefiles_in_content_dir = \"false\"\nsort_savefiles_enable = \"false\"\n"
+             << "sort_savefiles_by_content_enable = \"false\"\n";
+  }
   config += location.str();
   if (!AtomicText(staging_ / "session.cfg", config, error)) return false;
   std::vector<std::string> clean;

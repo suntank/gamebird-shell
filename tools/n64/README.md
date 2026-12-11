@@ -1,0 +1,150 @@
+# Experimental N64 Fast Mode
+
+[Pi results and verified launch path](results.md) · [Measured runs](runs.csv)
+
+Keep using normal play by default. This experiment moves some GLideN64 shader
+work to startup on subsequent boots of one game. It has **not** passed the
+clean-audio test. The standalone candidate is benchmark-only.
+
+## Use or undo
+
+Build the branch's launcher (`cmake -S . -B build && cmake --build build -j2`)
+and a separate release core as below. No install step is required. From the
+Game Bird project directory on a console with the display free, set `ID` to the
+game's numeric catalog ID and check the effective core first.
+
+```bash
+export GAMEBIRD_N64_FAST_CORE="$work/release/mupen64plus_libretro.so"
+./build/gblaunch --db ./data/catalog.db --game-id "$ID" --n64-fast --show-effective --dry-run
+./build/gblaunch --db ./data/catalog.db --game-id "$ID" --n64-fast --fresh
+```
+
+For the branch's menu and helper together, instead set
+`GAMEBIRD_N64_FAST_ROM` to **one exact** `games.path` string in their environment
+for that session. Continue follows the selected core. The optional default
+core location is `mupen64plus_gbfast_libretro.so` beside the original.
+An unavailable file, unsupported template or explicit core override keeps the
+normal launch. A load failure after exec returns to the menu without retrying.
+Use trusted, matching ARM builds. The file check cannot verify ABI compatibility.
+
+Omit `--n64-fast` and `unset GAMEBIRD_N64_FAST_ROM GAMEBIRD_N64_FAST_CORE`
+before starting the next session to revert. No catalog setting changes.
+The experimental core starts with independent SRAM, manual slots, Continue and
+`combiner.keys` in the existing per-game/core Continue tree. Changing the core
+file identity also changes that directory. No automatic save migration.
+For isolated checks use the runner below, since a normal play session updates
+last-played and can write saves for whichever core was selected.
+
+## Prepare separate ARM builds
+
+Use an armhf development machine or scratch directory with space for source
+and objects. Requires Bash, Python 3.11+, GCC/G++, make, patch, pkg-config,
+zlib, minizip, libpng, SDL2, SDL2_net, GLES2/EGL and libsamplerate development
+files. The probe uses glibc 2.34+. Use fresh, unpacked source trees for
+standalone. Only emulator sources are needed. Never put games in the checkout.
+
+```bash
+work=$(mktemp -d)
+lr="$work/lr.tgz"
+curl -fL https://codeload.github.com/RetroPie/mupen64plus-libretro/tar.gz/3d195fc025c99d0d644bc30742431b65b5f5b7e5 -o "$lr"
+# The builder checks the archive digest before extraction.
+bash tools/n64/profile-lr.sh "$lr" "$work/release" release
+bash tools/n64/profile-lr.sh "$lr" "$work/profile" profile
+bash tools/n64/profile-lr.sh "$lr" "$work/prewarm" prewarm
+
+mkdir "$work/src"
+for item in core:f82b37bf audio-sdl:8f372a0 ui-console:3ad5cbb input-sdl:2129e94 rsp-hle:ca917ce video-glide64mk2:a07050d; do
+    component=${item%:*}
+    mkdir "$work/src/$component"
+    curl -fL "https://codeload.github.com/mupen64plus/mupen64plus-$component/tar.gz/${item#*:}" -o "$work/$component.tgz" || exit 1
+    tar -xzf "$work/$component.tgz" --strip-components=1 -C "$work/src/$component"
+done
+m="$work/standalone"
+bash tools/n64/build-pi.sh "$work/src" "$m"
+fast="$work/release/mupen64plus_libretro.so"
+```
+
+See [distribution notes](../../docs/third-party/lr-Mupen64Plus.md) for the
+pinned original. These scripts never install a core. The two instrumented
+libretro builds are for profiling only. The release build omits internal
+timers. The standalone builder instruments disposable copies of core and audio,
+adds the GameBird SDL mapping, and builds UI, input, RSP and graphics separately.
+
+For the tested cross build, set `sdk` to a staging directory with the Pi
+development headers and armhf link libraries. With the same archive above,
+the following produced the measured release SHA-256
+`2b2aaeee6764eed6a922bf4fbd2be60d104557bcc0ea762a7b983fbd1bc74128`.
+
+```bash
+CFLAGS="-I$sdk" CXXFLAGS="-I$sdk" LDFLAGS="-L$sdk" \
+CC=arm-linux-gnueabihf-gcc CXX=arm-linux-gnueabihf-g++ \
+    bash tools/n64/profile-lr.sh "$lr" "$work/arm-release" release
+```
+
+For the measured mixed standalone build, the Pi ran
+`python3 tools/n64/instrument.py --gles "$work/src/core" "$work/src/audio-sdl" "$m/measured"`.
+The other four components used the same source preparation and make options
+as `build-pi.sh`, with the following cross environment and extra make arguments.
+
+```bash
+export CFLAGS="-marm -mcpu=cortex-a53 -mfpu=neon-fp-armv8 -I$sdk -I$sdk/SDL2"
+export CXXFLAGS="$CFLAGS" LDFLAGS="-L$sdk -Wl,--allow-shlib-undefined"
+for component in ui-console input-sdl rsp-hle video-glide64mk2; do
+    make -C "$m/$component/projects/unix" -j4 all APIDIR="$work/src/core/src/api" \
+        CC=arm-linux-gnueabihf-gcc CXX=arm-linux-gnueabihf-g++ HOST_CPU=armv7l \
+        OPTFLAGS=-O3 USE_GLES=1 HIRES=0 USE_FRAMESKIPPER=0 SDL_CFLAGS="-I$sdk/SDL2" \
+        SDL_LDLIBS=-lSDL2 LIBPNG_CFLAGS="-I$sdk" LIBPNG_LDLIBS=-lpng16
+done
+```
+
+## Reproduce on the handheld
+
+From SSH as the menu user, leave the menu idle, HDMI disconnected, and don't
+press buttons. Run from the branch checkout with `work`, `m`, `fast` above
+pointing at the staged scratch files. Supply **local** raw .z64, .n64 or .v64
+paths in `BANJO` and `KART`. Use a fresh results directory each time.
+`pi-run.sh` temporarily stops the idle menu, uses sudo for a spare VT,
+drops privileges for the benchmark and resumes the menu on exit. It requires
+`openvt`, `setpriv`, noninteractive sudo and the installed Game Bird configs.
+Each process gets a private ROM copy, HOME, options, save and state paths.
+Only timings, metadata, logs and optional combiner keys survive. The save
+check instead exits gracefully twice with a scratch SRAM file and automatic state.
+
+```bash
+run64() { bash tools/n64/pi-run.sh "$@"; }
+compare64() {
+    local rom=$1 name=$2 start=$3
+    local common=(--start "$start" --count 600 --timeout 130)
+    run64 "$rom" "$work/$name-ab" "${common[@]}" --modes baseline vsync-off --repeats 1
+    run64 "$rom" "$work/$name-m" "${common[@]}" --modes standalone --repeats 1 \
+        --m64 "$m/mupen64plus" --measured "$m/measured" --plugins "$m/plugins" --data "$m/data"
+    run64 "$rom" "$work/$name-prof" "${common[@]}" --modes baseline --repeats 1 \
+        --profile --lr "$work/profile/mupen64plus_libretro.so"
+    run64 "$rom" "$work/$name-w" "${common[@]}" --modes baseline --repeats 2 \
+        --profile --lr "$work/prewarm/mupen64plus_libretro.so" --prewarm
+    run64 "$rom" "$work/$name-final" "${common[@]}" --modes fast --fast-core "$fast" --repeats 2
+    run64 "$rom" "$work/$name-pair" "${common[@]}" --modes baseline fast --fast-core "$fast" --repeats 2
+}
+compare64 "$BANJO" banjo 900
+compare64 "$KART" kart 1000
+run64 "$BANJO" "$work/banjo-buffer" --start 900 --count 600 --modes buffer-128 --repeats 1
+for mode in buffer-128 vsync-off; do
+    run64 "$BANJO" "$work/test-$mode" --start 900 --count 600 --modes "$mode" --repeats 2 \
+        --profile --lr "$work/prewarm/mupen64plus_libretro.so" --prewarm
+done
+run64 "$KART" "$work/save-check" --save-check baseline --timeout 90
+run64 "$KART" "$work/saves-fast" --save-check fast --fast-core "$fast" --timeout 90
+```
+
+For a local GoldenEye cartridge, first locate and confirm a repeating no-input
+slow scene on stock, then call `compare64 "$GOLDENEYE" goldeneye "$START_VI"`
+with its one-based starting VI. Verify scene alignment on both emulators.
+Never compare unrelated states, revisions, regions, or different demo sequences.
+
+Each run logs argv, file hashes, header, mode, timing summary and trace with
+monotonic nanoseconds. A new output directory starts with no combiner keys.
+Repeated passes share only this per-ROM key list. Mode order rotates each
+pass. For a promotion decision repeat longer in-game windows and verify
+physical controls, audio, image, and effects on-device. Averages alone cannot
+establish full speed. Missing probes are unknown. Desktop `--host` runs are
+smoke tests only.

@@ -1,0 +1,135 @@
+"""N64 launch and timing regressions using a scratch catalog and synthetic traces."""
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools/n64"))
+import bench
+
+helper = Path(sys.argv[1]).resolve()
+with tempfile.TemporaryDirectory(prefix="N64 test ") as temp:
+    root = Path(temp)
+    db = root / "catalog.db"
+    subprocess.run([helper, "--db", db, "--validate-all"], check=True)
+    rom = root / "Mock Game.z64"
+    header = bytearray(4096)
+    header[:4] = bytes.fromhex("80371240")
+    header[62:64] = b"P\x01"
+    for swap in (0, 1, 3):
+        rom.write_bytes(bytes(header[i ^ swap] for i in range(len(header))))
+        info = bench.identify(rom)
+        assert info["hz"] == 50 and info["revision"] == 1
+    core = root / "mupen64plus_libretro.so"
+    other = root / "mupen64plus_next_libretro.so"
+    fast = root / "mupen64plus_gbfast_libretro.so"
+    base = root / "retroarch-n64.cfg"
+    pad = root / "retroarch-input.cfg"
+    for path in (core, other, base, pad):
+        path.write_text(path.name)
+    emulator = root / "retroarch"
+    emulator.write_text('''#!/usr/bin/env python3
+import os, sys, re
+from pathlib import Path
+cfg = sys.argv[sys.argv.index("--appendconfig")+1].split("|")
+assert sys.argv.count("--appendconfig") == 1
+expected = ["retroarch-n64.cfg", "retroarch-input.cfg"]
+if os.environ["FAST"] == "1":
+    assert sys.argv[sys.argv.index("-L")+1] == os.environ["EXPECTED_CORE"]
+    keys = Path(os.environ["GAMEBIRD_N64_SHADER_KEYS"])
+    assert keys.parent.is_dir() and keys.name == "combiner.keys"
+    keys.write_text("scratch")
+assert [Path(x).name for x in cfg[:-1]] == expected, cfg
+session = Path(cfg[-1]).read_text()
+if os.environ["FAST"] == "1":
+    sram = Path(re.search('savefile_directory = "(.*)"', session)[1])
+    assert sram == keys.parent / "sram" and sram.is_dir()
+    if os.environ["RESUME"] == "1": assert (sram / "mock.srm").read_text() == "test"
+    (sram / "mock.srm").write_text("test")
+else:
+    assert "savefile_directory" not in session
+    assert "GAMEBIRD_N64_SHADER_KEYS" not in os.environ
+state = Path(re.search('savestate_directory = "(.*)"', session)[1]) / "Mock Game.state.auto"
+if os.environ["RESUME"] == "1": assert state.read_text() == "scratch"
+state.write_text("scratch")
+''')
+    emulator.chmod(0o700)
+    template = f'"{emulator}" --appendconfig "{base}|{pad}" -L "{core}" "{{rom_path}}"'
+    con = sqlite3.connect(db)
+    con.execute("INSERT INTO systems VALUES (?,?,?,?,?)", ("n64", "N64", ".z64", "retroarch", template))
+    con.execute("INSERT INTO games (system_id,path,filename,title,sort_title,size_bytes,mtime) "
+                "VALUES (?,?,?,?,?,?,?)", ("n64", str(rom), rom.name, "Mock", "Mock", 4096, 0))
+    con.commit()
+
+    sibling = fast
+    def check(*flags, fast=False, selected="", patched=""):
+        env = dict(os.environ, GAMEBIRD_N64_FAST_ROM=selected, GAMEBIRD_N64_FAST_CORE=str(patched),
+                   EXPECTED_CORE=str(patched or sibling), FAST=str(int(fast)), RESUME=str(int("--resume" in flags)))
+        subprocess.run([helper, "--db", db, "--game-id", "1", *flags], env=env, check=True)
+
+    check("--n64-fast")  # missing profile
+    fast.write_text("mock fast core")
+    check()
+    check(selected="a different ROM")
+    check("--n64-fast", fast=True)
+    check("--n64-fast", "--resume", fast=True)
+    check("--resume")  # stock Continue still works
+    check(fast=True, selected=str(rom))
+    check("--n64-fast", patched=root / "missing.so")
+    alias = root / "alias.so"
+    alias.symlink_to(core)
+    check("--n64-fast", patched=alias)
+    patched = root / "custom.so"
+    patched.write_text("mock")
+    check("--n64-fast", fast=True, patched=patched)
+    check("--resume", selected=str(rom), fast=True, patched=patched)
+    assert len(list((root / "continue").glob("*/current.auto"))) == 3
+    con.execute("INSERT INTO launch_overrides VALUES (?,?,?,?,?,?)",
+                ("game", str(rom), str(other), 0, 0, 0))
+    con.commit()
+    check("--n64-fast")
+    con.close()
+
+    # Check the isolation config comes last even with a performance override.
+    bench.RA = root
+    (root / "retroarch.cfg").write_text('video_vsync = "true"\nsavefile_directory = "/personal"\n')
+    (root / "retroarch-gamebird.cfg").touch()
+    options = root / "retroarch-mupen64plus-options.cfg"
+    options.write_text('mupen64plus-aspect = "4:3"\n')
+    args = SimpleNamespace(host=False, config=root, input=pad, lr=core, fast_core=fast, ra="retroarch")
+    work = root / "scratch"
+    work.mkdir()
+    cmd, _ = bench.retroarch(args, work, rom, "vsync-off")
+    assert cmd[-2] == core and "/personal" not in (work / "base.cfg").read_text()
+    chain = cmd[cmd.index("--appendconfig")+1].split("|")
+    assert [Path(x).name for x in chain[-3:]] == [pad.name, "vsync-off.cfg", "scratch.cfg"]
+    guard = Path(chain[-1]).read_text()
+    for key in ("savefile_directory", "savestate_directory", "system_directory"):
+        assert f'{key} = "{work}"' in guard
+    assert (work / "core-options.cfg").read_text() == options.read_text()
+    assert str(options) not in guard
+    cmd, _ = bench.retroarch(args, work, rom, "fast")
+    assert cmd[-2] == fast and "vsync-off.cfg" not in cmd[cmd.index("--appendconfig")+1]
+
+# 50 emulated VIs/s, 25 submitted frames/s, one audio underrun.
+events = []
+for i in range(51):
+    t = i * 20_000_000
+    if i % 2 == 0:
+        events.extend([f"F {t-1000}", f"R {t-500}"])
+    if i == 5:
+        events.extend([f"A {t}", f"X {t}", f"M {t}", f"U {t}"])
+    events.append(f"V {t}")
+m = bench.summarize(events, 1, 50, 50, True, False)
+assert m["speed_pct"] == m["slowest_second_pct"] == 100
+assert m["vi_ms"]["p95"] == 20 and m["submission_ms"]["p95"] == 40
+assert m["alsa_epipe"] == m["sdl_starved_callbacks"] == 1
+assert bench.summarize(events, 6, 45, 50, False, False)["alsa_epipe"] is None
+try:
+    bench.summarize(events[:-1], 1, 50, 50, False, False)
+    raise AssertionError("accepted a short run")
+except ValueError:
+    pass

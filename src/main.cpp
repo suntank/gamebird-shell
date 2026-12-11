@@ -1125,6 +1125,7 @@ void RefreshGameMenu(gb::db::Database& db, LibraryState& lib, const Args& args) 
   gb::core::EffectiveLaunch launch;
   std::string error;
   if (gb::core::ResolveEffectiveLaunch(db, lib.menu_game.id, launch, error)) {
+    gb::core::SelectN64FastMode(args.db_path, launch);
     lib.can_resume = gb::core::HasContinueSave(args.db_path, launch);
     lib.can_resume_backup = gb::core::HasContinueSave(args.db_path, launch, true);
   }

@@ -396,6 +396,8 @@ if(BUILD_TESTING)
     add_test(NAME updater_test
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/updater_test.py ${CMAKE_CURRENT_SOURCE_DIR}/scripts/gamebird-updater.sh)
     if(GBSHELL_BUILD_SERVICES)
+      add_test(NAME n64_test
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/n64_test.py $<TARGET_FILE:gblaunch>)
       add_test(NAME gblaunch_session_test
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/gblaunch_session_test.py $<TARGET_FILE:gblaunch>)
     endif()

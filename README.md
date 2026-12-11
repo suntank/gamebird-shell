@@ -164,7 +164,10 @@ created. A failed launch or crash preserves the existing Continue states.
 Continue states are tied to the ROM and core file identities; replacing a ROM
 or updating/changing a core makes old Continue states unavailable rather than
 loading them into a potentially incompatible core. Existing states are kept
-on disk. The session does not set `savefile_directory` or erase SRAM/memory-card saves.
+on disk. Normal sessions leave `savefile_directory` unchanged.
+The [experimental N64 Fast Mode](tools/n64/README.md) uses its own SRAM
+directory and Continue slots. See the [Pi benchmark results](tools/n64/results.md)
+before opting in.
 It owns the automatic-state directory and disables RetroArch's additional
 per-core/game `.cfg` auto-overrides so they cannot redirect these states;
 use the shell's **Launch options** for core and configuration overrides.
