@@ -10,9 +10,39 @@ namespace {
 
 using Glyph = std::array<std::uint8_t, 7>;
 
-const Glyph& LookupGlyph(char c) {
+const Glyph& LookupGlyph(const char c, const bool preserve_case = false) {
   static const Glyph blank = {0, 0, 0, 0, 0, 0, 0};
   static const Glyph unknown = {0x1E, 0x11, 0x02, 0x04, 0x00, 0x04, 0x00};
+  static constexpr Glyph lowercase[] = {
+      {0, 0, 14, 1, 15, 17, 15},     // a
+      {16, 16, 22, 25, 17, 17, 30},  // b
+      {0, 0, 14, 17, 16, 17, 14},    // c
+      {1, 1, 13, 19, 17, 17, 15},    // d
+      {0, 0, 14, 17, 31, 16, 14},    // e
+      {6, 9, 8, 28, 8, 8, 8},        // f
+      {0, 0, 15, 17, 15, 1, 14},     // g
+      {16, 16, 22, 25, 17, 17, 17},  // h
+      {4, 0, 12, 4, 4, 4, 14},       // i
+      {2, 0, 6, 2, 2, 18, 12},       // j
+      {16, 16, 18, 20, 24, 20, 18},  // k
+      {12, 4, 4, 4, 4, 4, 14},       // l
+      {0, 0, 26, 21, 21, 21, 21},    // m
+      {0, 0, 22, 25, 17, 17, 17},    // n
+      {0, 0, 14, 17, 17, 17, 14},    // o
+      {0, 0, 30, 17, 30, 16, 16},    // p
+      {0, 0, 15, 17, 15, 1, 1},      // q
+      {0, 0, 22, 25, 16, 16, 16},    // r
+      {0, 0, 15, 16, 14, 1, 30},     // s
+      {8, 8, 28, 8, 8, 9, 6},        // t
+      {0, 0, 17, 17, 17, 19, 13},    // u
+      {0, 0, 17, 17, 17, 10, 4},     // v
+      {0, 0, 17, 17, 21, 21, 10},    // w
+      {0, 0, 17, 10, 4, 10, 17},     // x
+      {0, 0, 17, 17, 15, 1, 14},     // y
+      {0, 0, 31, 2, 4, 8, 31},       // z
+  };
+
+  if (preserve_case && c >= 'a' && c <= 'z') return lowercase[c - 'a'];
 
   switch (static_cast<char>(std::toupper(static_cast<unsigned char>(c)))) {
     case 'A': {
@@ -310,7 +340,8 @@ void DrawText(render::Surface240& surface,
               const int y,
               const std::string_view text,
               const std::uint16_t color,
-              const int scale) {
+              const int scale,
+              const bool preserve_case) {
   if (scale <= 0) return;
   const int available = std::max(0, (surface.Width() - x) / (6 * scale));
   const bool truncated = static_cast<int>(text.size()) > available;
@@ -319,7 +350,7 @@ void DrawText(render::Surface240& surface,
     if (index >= available) break;
     const char c = truncated && available >= 3 && index >= available - 3 ? '.' : original;
     ++index;
-    const Glyph& glyph = LookupGlyph(c);
+    const Glyph& glyph = LookupGlyph(c, preserve_case);
     for (int row = 0; row < 7; ++row) {
       for (int col = 0; col < 5; ++col) {
         if ((glyph[row] >> (4 - col)) & 1) {

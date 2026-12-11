@@ -13,7 +13,8 @@ void DrawText(render::Surface240& surface,
               int y,
               std::string_view text,
               std::uint16_t color,
-              int scale = 1);
+              int scale = 1,
+              bool preserve_case = false);
 void DrawReadableText(render::Surface240& surface,
                       int x,
                       int y,

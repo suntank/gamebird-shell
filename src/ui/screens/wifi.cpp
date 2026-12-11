@@ -30,22 +30,14 @@ void Header(render::Surface240& surface, const render::Theme& theme,
   widgets::DrawMenuFrame(surface, theme, title);
 }
 
-std::string Keyboard(const int page) {
-  switch ((page % 3 + 3) % 3) {
-    case 0: return "abcdefghijklmnopqrstuvwxyz0123456789";
-    case 1: return "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-    default: return "!@#$%^&*()-_=+[]{};:,.?/\\|~`'\"     ";
-  }
-}
-
 void DrawKeyboard(render::Surface240& surface, const render::Theme& theme,
-                  const std::string& chars, const int selected) {
+                  const std::string_view chars, const int selected) {
   constexpr int kColumns = 6;
   constexpr int kCellWidth = 31;
   constexpr int kCellHeight = 18;
   constexpr int kStartX = 25;
   constexpr int kStartY = 100;
-  for (int i = 0; i < 36; ++i) {
+  for (int i = 0; i < static_cast<int>(chars.size()); ++i) {
     const int x = kStartX + (i % kColumns) * kCellWidth;
     const int y = kStartY + (i / kColumns) * kCellHeight;
     const bool active = i == selected;
@@ -53,8 +45,7 @@ void DrawKeyboard(render::Surface240& surface, const render::Theme& theme,
     surface.StrokeRect(x, y, 28, 15, active ? theme.text : theme.panel_border);
     std::string glyph(1, chars[static_cast<std::size_t>(i)]);
     if (glyph == " ") glyph = "_";
-    widgets::DrawContentText(surface, x + 11, y + 4, glyph,
-                      theme.text, 1);
+    widgets::DrawText(surface, x + 11, y + 4, glyph, theme.text, 1, true);
   }
 }
 
@@ -83,6 +74,8 @@ void DrawWifi(render::Surface240& surface,
               const render::Theme& theme,
               const WifiView view,
               const std::string& connected_ssid,
+              const std::string& ipv4,
+              const bool connected,
               const int connected_signal,
               const bool wifi_enabled,
               const std::string& country,
@@ -93,9 +86,8 @@ void DrawWifi(render::Surface240& surface,
               const std::string& status) {
   if (view == WifiView::Overview) {
     Header(surface, theme, "WI-FI");
-    surface.FillRect(16, 42, 208, 46, theme.bg);
-    surface.StrokeRect(16, 42, 208, 46, theme.panel_border);
-    const bool connected = !connected_ssid.empty();
+    surface.FillRect(16, 42, 208, 62, theme.bg);
+    surface.StrokeRect(16, 42, 208, 62, theme.panel_border);
     surface.FillRect(25, 56, 8, 8, connected ? theme.success : theme.accent);
     widgets::DrawContentText(surface, 42, 50, connected ? "CONNECTED" :
                       (wifi_enabled ? "NOT CONNECTED" : "WI-FI OFF"),
@@ -104,15 +96,20 @@ void DrawWifi(render::Surface240& surface,
                       connected ? Fit(connected_ssid, 21) : "Choose a network",
                       theme.text, 1);
     if (connected) Signal(surface, 195, 57, connected_signal, theme);
+    if (connected && !ipv4.empty()) {
+      widgets::DrawContentText(surface, 25, 82, ipv4, theme.text, 2);
+    } else if (connected) {
+      widgets::DrawContentText(surface, 25, 86, "No IPv4 address", theme.text_dim, 1);
+    }
 
     const std::vector<std::string> rows = {
         "Browse nearby networks",
         connected ? "Disconnect from Wi-Fi" : "Disconnect (not connected)",
         "Wireless region: " + (country.empty() ? std::string("SET COUNTRY") : country),
     };
-    widgets::DrawList(surface, 16, 104, 208, 84, 28, rows, selected, theme);
+    widgets::DrawList(surface, 16, 110, 208, 84, 28, rows, selected, theme);
     if (!status.empty()) widgets::DrawContentText(surface, 16, 196, Fit(status, 34), theme.text_dim, 1);
-    widgets::DrawMenuFooter(surface, theme, "A:SELECT  B:TOOLS");
+    widgets::DrawMenuFooter(surface, theme, "A:SELECT X:REFRESH B:TOOLS");
     return;
   }
 
@@ -144,15 +141,24 @@ void DrawWifi(render::Surface240& surface,
   if (view == WifiView::Password) {
     Header(surface, theme, "CONNECT TO " + Fit(connected_ssid, 20));
     widgets::DrawContentText(surface, 16, 42, "PASSWORD", theme.text_dim, 1);
-    const std::string hidden(password_or_country.size(), '*');
     surface.FillRect(16, 56, 208, 26, theme.bg);
     surface.StrokeRect(16, 56, 208, 26, theme.panel_border);
-    widgets::DrawContentText(surface, 23, 65, hidden.empty() ? "(enter password)" : Fit(hidden, 31), theme.text, 1);
+    const std::string_view password(password_or_country);
+    if (password.empty()) {
+      widgets::DrawContentText(surface, 23, 65, "(enter password)", theme.text_dim, 1);
+    } else {
+      constexpr std::size_t kColumns = 32;
+      widgets::DrawText(surface, 23, 61, password.substr(0, kColumns), theme.text, 1, true);
+      if (password.size() > kColumns) {
+        widgets::DrawText(surface, 23, 72, password.substr(kColumns), theme.text, 1, true);
+      }
+    }
     widgets::DrawContentText(surface, 16, 88,
                       keyboard_page == 0 ? "lowercase" :
                       (keyboard_page == 1 ? "UPPERCASE" : "symbols"),
                       theme.text_dim, 1);
-    DrawKeyboard(surface, theme, Keyboard(keyboard_page), selected);
+    DrawKeyboard(surface, theme, kWifiKeyboardPages[static_cast<std::size_t>(keyboard_page)],
+                 selected);
     widgets::DrawMenuFooter(surface, theme, "A:TYPE Y:DEL X:JOIN B:BACK");
     widgets::DrawContentText(surface, 108, 88, "L/R:PAGE", theme.text_dim);
     return;

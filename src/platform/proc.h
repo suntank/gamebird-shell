@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 #include <map>
 #include <vector>
 
@@ -29,6 +30,7 @@ struct ProcessCaptureResult {
   std::string output;
 };
 
-ProcessCaptureResult RunProcessCapture(const std::vector<std::string>& argv);
+ProcessCaptureResult RunProcessCapture(const std::vector<std::string>& argv,
+                                       std::string_view input = {});
 
 }  // namespace gb::platform

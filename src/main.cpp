@@ -19,6 +19,8 @@
 #include <vector>
 #include <unordered_map>
 
+#include <arpa/inet.h>
+
 #include "core/logging.h"
 #include "core/battery_status.h"
 #include "core/launch_config.h"
@@ -309,11 +311,22 @@ enum class BluetoothModalType {
   ConfirmDisconnectAll,
 };
 
+enum class WifiSecurity { Open, EnhancedOpen, Password, Enterprise };
+
 struct WifiNetwork {
   std::string ssid;
+  std::string bssid;
   int signal = 0;
-  bool secured = false;
+  WifiSecurity security = WifiSecurity::Open;
   bool active = false;
+};
+
+struct WifiConnection {
+  bool connected = false;
+  bool portal = false;
+  std::string ssid;
+  std::string ipv4;
+  bool operator==(const WifiConnection&) const = default;
 };
 
 enum class PendingWifiAction {
@@ -485,11 +498,14 @@ struct LibraryState {
   int wifi_selected = 0;
   int wifi_keyboard_page = 0;
   std::vector<WifiNetwork> wifi_networks;
-  std::string wifi_connected_ssid;
+  WifiConnection wifi_connection;
   int wifi_connected_signal = 0;
+  std::uint64_t wifi_last_status_ms = 0;
   bool wifi_enabled = true;
   std::string wifi_country;
   std::string wifi_selected_ssid;
+  std::string wifi_selected_bssid;
+  WifiSecurity wifi_selected_security = WifiSecurity::Open;
   std::string wifi_password;
   std::string wifi_country_entry;
   PendingWifiAction pending_wifi_action = PendingWifiAction::None;
@@ -2523,16 +2539,15 @@ gb::platform::ProcessCaptureResult RunShellCapture(const std::string& command) {
   return gb::platform::RunProcessCapture({"/bin/bash", "-lc", command});
 }
 
-std::string ShellQuote(const std::string& text) {
-  std::string quoted = "'";
-  for (const char ch : text) {
-    if (ch == '\'') {
-      quoted += "'\\\"'\\\"'";
-    } else {
-      quoted += ch;
-    }
-  }
-  return quoted + "'";
+gb::platform::ProcessCaptureResult RunNmcli(
+    const int wait_seconds, const bool privileged,
+    const std::vector<std::string>& arguments, const std::string_view input = {}) {
+  std::vector<std::string> command{"timeout", std::to_string(wait_seconds + 5) + "s"};
+  if (privileged) command.insert(command.end(), {"sudo", "-n"});
+  command.insert(command.end(), {"env", "LC_ALL=C", "nmcli", "--colors", "no",
+                                 "--wait", std::to_string(wait_seconds)});
+  command.insert(command.end(), arguments.begin(), arguments.end());
+  return gb::platform::RunProcessCapture(command, input);
 }
 
 std::vector<std::string> ParseNmcliTerse(const std::string& line) {
@@ -2574,71 +2589,114 @@ std::string WifiCountryFromRegdom(const std::string& text) {
   return out;
 }
 
-bool RefreshWifiStatus(LibraryState& lib, std::string& status) {
-  const auto radio = RunShellCapture("timeout 8s sudo -n nmcli -t -f WIFI general");
-  lib.wifi_enabled = ToLower(Trim(radio.output)) == "enabled";
+WifiConnection ParseWifiConnection(const std::string& output) {
+  WifiConnection connection;
+  std::istringstream input(output);
+  std::string line;
+  while (std::getline(input, line)) {
+    const auto fields = ParseNmcliTerse(line);
+    if (fields.size() != 2) continue;
+    const auto& key = fields[0];
+    const auto& value = fields[1];
+    if (key == "GENERAL.STATE") {
+      connection.connected = value == "100" || value.starts_with("100 ");
+    } else if (key == "GENERAL.CONNECTION" && value != "--") {
+      connection.ssid = value;
+    } else if (key == "GENERAL.IP4-CONNECTIVITY") {
+      connection.portal = value == "portal" || value.starts_with("2 ");
+    } else if ((key == "IP4.ADDRESS" || key.starts_with("IP4.ADDRESS[")) &&
+               connection.ipv4.empty()) {
+      const auto address = value.substr(0, value.find('/'));
+      in_addr parsed{};
+      if (inet_pton(AF_INET, address.c_str(), &parsed) == 1) connection.ipv4 = address;
+    }
+  }
+  return connection.connected ? connection : WifiConnection{};
+}
 
-  const auto networks = RunShellCapture(
-      "timeout 10s sudo -n nmcli -t --escape yes -f ACTIVE,SSID,SIGNAL,SECURITY "
-      "device wifi list ifname wlan0");
-  lib.wifi_connected_ssid.clear();
+WifiSecurity ParseWifiSecurity(const std::string& security) {
+  if (security.empty() || security == "--") return WifiSecurity::Open;
+  if (security.find("802.1X") != std::string::npos) return WifiSecurity::Enterprise;
+  if (security.find("OWE") != std::string::npos) return WifiSecurity::EnhancedOpen;
+  return WifiSecurity::Password;
+}
+
+bool RefreshWifiStatus(LibraryState& lib, std::string& status, const bool read_country = true) {
+  const auto radio = RunNmcli(5, false, {"-g", "WIFI", "general"});
+  lib.wifi_enabled = Trim(radio.output) == "enabled";
+  const auto device = RunNmcli(5, false, {"-t", "-f",
+      "GENERAL.STATE,GENERAL.CONNECTION,GENERAL.IP4-CONNECTIVITY,IP4.ADDRESS",
+      "device", "show", "wlan0"});
+  lib.wifi_connection = device.process.exit_code == 0
+      ? ParseWifiConnection(device.output) : WifiConnection{};
   lib.wifi_connected_signal = 0;
-  if (networks.process.launched && networks.process.exit_code == 0) {
+  if (lib.wifi_connection.connected) {
+    const auto networks = RunNmcli(5, false, {"-t", "-f", "ACTIVE,SSID,SIGNAL",
+        "device", "wifi", "list", "ifname", "wlan0", "--rescan", "no"});
     std::istringstream input(networks.output);
     std::string line;
     while (std::getline(input, line)) {
       const auto fields = ParseNmcliTerse(line);
-      if (fields.size() < 4 || fields[0] != "yes") continue;
-      lib.wifi_connected_ssid = fields[1];
+      if (fields.size() != 3 || fields[0] != "yes") continue;
+      if (!fields[1].empty()) lib.wifi_connection.ssid = fields[1];
       try { lib.wifi_connected_signal = std::clamp(std::stoi(fields[2]), 0, 100); }
       catch (...) { lib.wifi_connected_signal = 0; }
       break;
     }
   }
-  const auto regdom = RunShellCapture("timeout 5s sudo -n iw reg get");
-  lib.wifi_country = WifiCountryFromRegdom(regdom.output);
-  if (!lib.wifi_enabled) {
+  if (read_country) {
+    const auto regdom = gb::platform::RunProcessCapture(
+        {"timeout", "5s", "sudo", "-n", "iw", "reg", "get"});
+    lib.wifi_country = WifiCountryFromRegdom(regdom.output);
+  }
+  lib.wifi_last_status_ms = gb::core::NowMs();
+  if (radio.process.exit_code != 0 || (lib.wifi_enabled && device.process.exit_code != 0)) {
+    status = "Could not read Wi-Fi status";
+  } else if (lib.wifi_connection.portal) {
+    status = "Hotspot requires browser sign-in";
+  } else if (lib.wifi_connection.connected) {
+    status.clear();
+  } else if (!lib.wifi_enabled) {
     status = "Wi-Fi is off";
-  } else if (lib.wifi_connected_ssid.empty()) {
-    status = "Not connected";
   } else {
-    status = "Connected to " + lib.wifi_connected_ssid;
+    status.clear();
   }
   return true;
 }
 
 bool ScanWifi(LibraryState& lib, std::string& status) {
-  RunShellCapture("timeout 8s sudo -n nmcli radio wifi on");
-  const auto rescan = RunShellCapture(
-      "timeout 18s sudo -n nmcli device wifi rescan ifname wlan0");
-  if (!rescan.process.launched || rescan.process.exit_code != 0) {
-    status = "Wi-Fi scan failed";
-    return false;
-  }
-  const auto list = RunShellCapture(
-      "timeout 10s sudo -n nmcli -t --escape yes -f SSID,SIGNAL,SECURITY,IN-USE "
-      "device wifi list ifname wlan0");
-  if (!list.process.launched || list.process.exit_code != 0) {
-    status = "Could not read Wi-Fi networks";
-    return false;
-  }
   lib.wifi_networks.clear();
-  std::set<std::string> seen_ssids;
+  const auto radio = RunNmcli(8, true, {"radio", "wifi", "on"});
+  if (radio.process.exit_code != 0) {
+    status = "Could not turn Wi-Fi on";
+    return false;
+  }
+  const auto list = RunNmcli(20, true, {"-t", "-f", "SSID,SIGNAL,SECURITY,IN-USE,BSSID",
+      "device", "wifi", "list", "ifname", "wlan0", "--rescan", "yes"});
+  if (list.process.exit_code != 0) {
+    status = "Wi-Fi scan failed. X to retry";
+    return false;
+  }
   std::istringstream input(list.output);
   std::string line;
   while (std::getline(input, line)) {
     const auto fields = ParseNmcliTerse(line);
-    if (fields.size() < 4 || fields[0].empty()) continue;
+    if (fields.size() < 5 || fields[0].empty()) continue;
     WifiNetwork network;
     network.ssid = fields[0];
+    network.bssid = fields[4];
     try { network.signal = std::clamp(std::stoi(fields[1]), 0, 100); }
     catch (...) { network.signal = 0; }
-    network.secured = !fields[2].empty() && fields[2] != "--";
+    network.security = ParseWifiSecurity(fields[2]);
     network.active = fields[3] == "*" || fields[3] == "yes";
     const auto existing = std::find_if(lib.wifi_networks.begin(), lib.wifi_networks.end(),
-        [&network](const WifiNetwork& item) { return item.ssid == network.ssid; });
-    if (existing == lib.wifi_networks.end() && seen_ssids.insert(network.ssid).second) {
+        [&network](const WifiNetwork& item) {
+          return item.ssid == network.ssid && item.security == network.security;
+        });
+    if (existing == lib.wifi_networks.end()) {
       lib.wifi_networks.push_back(std::move(network));
+    } else if (network.active || (!existing->active && network.signal > existing->signal)) {
+      *existing = std::move(network);
     }
   }
   std::sort(lib.wifi_networks.begin(), lib.wifi_networks.end(),
@@ -2658,23 +2716,41 @@ bool ConnectWifi(LibraryState& lib, std::string& status) {
     status = "No network selected";
     return false;
   }
-  std::string command = "timeout 35s sudo -n nmcli device wifi connect " +
-                        ShellQuote(lib.wifi_selected_ssid) + " ifname wlan0";
-  if (!lib.wifi_password.empty()) command += " password " + ShellQuote(lib.wifi_password);
-  const auto connected = RunShellCapture(command);
-  if (!connected.process.launched || connected.process.exit_code != 0) {
-    status = "Connection failed";
+  std::vector<std::string> arguments;
+  if (!lib.wifi_password.empty()) arguments.push_back("--ask");
+  arguments.insert(arguments.end(), {"device", "wifi", "connect",
+      lib.wifi_selected_bssid.empty() ? lib.wifi_selected_ssid : lib.wifi_selected_bssid,
+      "ifname", "wlan0"});
+  const auto connected = RunNmcli(65, true, arguments,
+      lib.wifi_password.empty() ? std::string{} : lib.wifi_password + "\n");
+  lib.wifi_password.clear();
+  RefreshWifiStatus(lib, status);
+  if (connected.process.exit_code != 0 || !lib.wifi_connection.connected) {
+    const auto error = ToLower(connected.output);
+    if (error.find("no network with ssid") != std::string::npos ||
+        error.find("no access point with bssid") != std::string::npos) {
+      status = "Network disappeared. X to rescan";
+    } else if (lib.wifi_selected_security == WifiSecurity::Enterprise) {
+      status = "Needs a configured 802.1X profile";
+    } else if (error.find("ip configuration") != std::string::npos) {
+      status = "Could not get an IP address";
+    } else if (error.find("secrets were required") != std::string::npos ||
+               error.find("no secrets") != std::string::npos) {
+      status = "Check the network password";
+    } else if (connected.process.exit_code == 3 || connected.process.exit_code == 124) {
+      status = "Connection timed out";
+    } else {
+      status = "Could not connect. A to retry";
+    }
     return false;
   }
-  RefreshWifiStatus(lib, status);
-  status = "Connected to " + lib.wifi_selected_ssid;
-  lib.wifi_password.clear();
+  lib.wifi_view = gb::ui::screens::WifiView::Overview;
+  lib.wifi_selected = 0;
   return true;
 }
 
 bool DisconnectWifi(LibraryState& lib, std::string& status) {
-  const auto disconnected = RunShellCapture(
-      "timeout 15s sudo -n nmcli device disconnect wlan0");
+  const auto disconnected = RunNmcli(15, true, {"device", "disconnect", "wlan0"});
   if (!disconnected.process.launched || disconnected.process.exit_code != 0) {
     status = "Disconnect failed";
     return false;
@@ -2691,8 +2767,8 @@ bool SetWifiCountry(LibraryState& lib, std::string& status) {
     status = "Choose a two-letter country";
     return false;
   }
-  const auto set = RunShellCapture("timeout 15s sudo -n raspi-config nonint do_wifi_country " +
-                                   ShellQuote(country));
+  const auto set = gb::platform::RunProcessCapture(
+      {"timeout", "15s", "sudo", "-n", "raspi-config", "nonint", "do_wifi_country", country});
   if (!set.process.launched || set.process.exit_code != 0) {
     status = "Could not set wireless region";
     return false;
@@ -3968,7 +4044,7 @@ void HandleButton(gb::platform::Button button,
             lib.wifi_selected = 0;
             QueueWifiAction(lib, PendingWifiAction::Scan, "Scanning nearby Wi-Fi...");
           } else if (lib.wifi_selected == 1) {
-            if (lib.wifi_connected_ssid.empty()) {
+            if (!lib.wifi_connection.connected) {
               lib.status = "No Wi-Fi connection";
             } else {
               QueueWifiAction(lib, PendingWifiAction::Disconnect, "Disconnecting Wi-Fi...");
@@ -3979,6 +4055,11 @@ void HandleButton(gb::platform::Button button,
             lib.wifi_country_entry.clear();
             lib.status.clear();
           }
+          ui.needs_redraw = true;
+          return;
+        }
+        if (button == gb::platform::Button::X) {
+          QueueWifiAction(lib, PendingWifiAction::RefreshStatus, "Checking Wi-Fi...");
           ui.needs_redraw = true;
           return;
         }
@@ -4013,8 +4094,14 @@ void HandleButton(gb::platform::Button button,
           const auto& network =
               lib.wifi_networks[static_cast<std::size_t>(lib.wifi_selected)];
           lib.wifi_selected_ssid = network.ssid;
+          lib.wifi_selected_bssid = network.bssid;
+          lib.wifi_selected_security = network.security;
           lib.wifi_password.clear();
-          if (network.secured && !network.active) {
+          if (network.active) {
+            lib.wifi_view = WifiView::Overview;
+            lib.wifi_selected = 0;
+            QueueWifiAction(lib, PendingWifiAction::RefreshStatus, "Checking Wi-Fi...");
+          } else if (network.security == WifiSecurity::Password) {
             lib.wifi_view = WifiView::Password;
             lib.wifi_selected = 0;
             lib.wifi_keyboard_page = 0;
@@ -4036,7 +4123,7 @@ void HandleButton(gb::platform::Button button,
         break;
       }
       if (lib.wifi_view == WifiView::Password) {
-        constexpr int kKeyboardCount = 36;
+        constexpr int kKeyboardCount = gb::ui::screens::kWifiKeyboardPages.front().size();
         if (button == gb::platform::Button::Left) {
           lib.wifi_selected = (lib.wifi_selected + kKeyboardCount - 1) % kKeyboardCount;
         } else if (button == gb::platform::Button::Right) {
@@ -4050,14 +4137,9 @@ void HandleButton(gb::platform::Button button,
         } else if (button == gb::platform::Button::R) {
           lib.wifi_keyboard_page = (lib.wifi_keyboard_page + 1) % 3;
         } else if (button == gb::platform::Button::A) {
-          static constexpr std::string_view kPages[] = {
-              "abcdefghijklmnopqrstuvwxyz0123456789",
-              "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
-              "!@#$%^&*()-_=+[]{};:,.?/\\|~`'\"     ",
-          };
-          if (lib.wifi_password.size() < 63) {
-            lib.wifi_password += kPages[lib.wifi_keyboard_page]
-                                         [static_cast<std::size_t>(lib.wifi_selected)];
+          if (lib.wifi_password.size() < 64) {
+            lib.wifi_password += gb::ui::screens::kWifiKeyboardPages[lib.wifi_keyboard_page]
+                                       [static_cast<std::size_t>(lib.wifi_selected)];
           }
         } else if (button == gb::platform::Button::Y) {
           if (!lib.wifi_password.empty()) lib.wifi_password.pop_back();
@@ -4769,7 +4851,7 @@ void DrawScreen(gb::render::Surface240& surface,
         networks.push_back(gb::ui::screens::WifiNetworkItem{
             .ssid = network.ssid,
             .signal = network.signal,
-            .secured = network.secured,
+            .secured = network.security != WifiSecurity::Open,
             .active = network.active,
         });
       }
@@ -4778,8 +4860,9 @@ void DrawScreen(gb::render::Surface240& surface,
               ? lib.wifi_country_entry : lib.wifi_password;
       const std::string title_ssid =
           lib.wifi_view == gb::ui::screens::WifiView::Password
-              ? lib.wifi_selected_ssid : lib.wifi_connected_ssid;
+              ? lib.wifi_selected_ssid : lib.wifi_connection.ssid;
       gb::ui::screens::DrawWifi(surface, theme, lib.wifi_view, title_ssid,
+                                lib.wifi_connection.ipv4, lib.wifi_connection.connected,
                                 lib.wifi_connected_signal, lib.wifi_enabled,
                                 lib.wifi_country, networks, lib.wifi_selected,
                                 keyboard_value, lib.wifi_keyboard_page, lib.status);
@@ -5403,9 +5486,23 @@ int RunUiLoop(const std::function<bool(gb::platform::InputFrame&, int)>& poll_in
       std::string wifi_status;
       ExecuteWifiAction(lib, wifi_status);
       lib.pending_wifi_action = PendingWifiAction::None;
-      if (!wifi_status.empty()) lib.status = wifi_status;
+      lib.status = wifi_status;
       state.needs_redraw = true;
       continue;
+    }
+
+    if (state.screen == gb::ui::Screen::Wifi && lib.wifi_view == gb::ui::screens::WifiView::Overview &&
+        gb::core::NowMs() - lib.wifi_last_status_ms >= 5000) {
+      const auto previous = lib.wifi_connection;
+      const auto signal = lib.wifi_connected_signal;
+      const auto enabled = lib.wifi_enabled;
+      std::string wifi_status;
+      RefreshWifiStatus(lib, wifi_status, false);
+      if (lib.wifi_connection != previous || lib.wifi_enabled != enabled) {
+        lib.status = std::move(wifi_status);
+        state.needs_redraw = true;
+      }
+      if (lib.wifi_connected_signal != signal) state.needs_redraw = true;
     }
 
     if (lib.pending_bluetooth_action != PendingBluetoothAction::None) {

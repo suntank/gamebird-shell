@@ -55,6 +55,27 @@ int main(int argc, char** argv) {
         .filename=rom.filename().string(), .title=title, .sort_title=title, .size_bytes=3}), "game inserted");
   }
   LibraryState lib;
+  {
+    const auto wifi = ParseWifiConnection(
+        "GENERAL.STATE:100 (connected)\nGENERAL.CONNECTION:Home\\:WiFi\n"
+        "GENERAL.IP4-CONNECTIVITY:2 (portal)\nIP4.ADDRESS[1]:192.168.100.200/24\n");
+    Expect(wifi.connected && wifi.portal && wifi.ssid == "Home:WiFi" &&
+               wifi.ipv4 == "192.168.100.200", "Wi-Fi reports its full IPv4 and portal state");
+    const auto down = ParseWifiConnection(
+        "GENERAL.STATE:30 (disconnected)\nIP4.ADDRESS[1]:192.168.100.200/24\n");
+    Expect(!down.connected && down.ipv4.empty(), "Wi-Fi drops a stale IP on disconnect");
+    Expect(ParseWifiSecurity("--") == WifiSecurity::Open &&
+               ParseWifiSecurity("WPA2") == WifiSecurity::Password &&
+               ParseWifiSecurity("WPA2 802.1X") == WifiSecurity::Enterprise &&
+               ParseWifiSecurity("OWE") == WifiSecurity::EnhancedOpen,
+           "Wi-Fi asks for a password only for personal security");
+    for (const auto page : gb::ui::screens::kWifiKeyboardPages) {
+      Expect(page.size() == 36, "Wi-Fi keyboard page fills every cell");
+    }
+    const auto stdin_capture = gb::platform::RunProcessCapture({"/bin/cat"}, "aB<'\\$>\n");
+    Expect(stdin_capture.process.exit_code == 0 && stdin_capture.output == "aB<'\\$>\n",
+           "connecting tools can receive literal password text through stdin");
+  }
   auto update_status = [](const std::string& fields) {
     std::istringstream input(fields);
     return ParseUpdateStatus(input, "this-boot", 200);

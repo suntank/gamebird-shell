@@ -7,6 +7,7 @@
 #include <vector>
 
 #include <fcntl.h>
+#include <sys/mman.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -110,7 +111,8 @@ ProcessResult RunProcessBlocking(const std::vector<std::string>& argv,
   return result;
 }
 
-ProcessCaptureResult RunProcessCapture(const std::vector<std::string>& argv) {
+ProcessCaptureResult RunProcessCapture(const std::vector<std::string>& argv,
+                                       std::string_view input) {
   ProcessCaptureResult capture;
 
   if (argv.empty()) {
@@ -124,6 +126,28 @@ ProcessCaptureResult RunProcessCapture(const std::vector<std::string>& argv) {
     return capture;
   }
 
+  // Prepare stdin before forking so writing input cannot deadlock with reading
+  // the child's output, and sensitive input never needs a named file.
+  int input_fd = -1;
+  if (!input.empty()) {
+    input_fd = memfd_create("gamebird-process-input", MFD_CLOEXEC);
+    if (input_fd >= 0) {
+      while (!input.empty()) {
+        const ssize_t size = write(input_fd, input.data(), input.size());
+        if (size < 0 && errno == EINTR) continue;
+        if (size <= 0) break;
+        input.remove_prefix(static_cast<std::size_t>(size));
+      }
+    }
+    if (input_fd < 0 || !input.empty() || lseek(input_fd, 0, SEEK_SET) < 0) {
+      capture.process.error = "could not prepare process input";
+      if (input_fd >= 0) close(input_fd);
+      close(pipes[0]);
+      close(pipes[1]);
+      return capture;
+    }
+  }
+
   std::vector<char*> child_argv;
   child_argv.reserve(argv.size() + 1);
   for (const auto& arg : argv) {
@@ -134,6 +158,7 @@ ProcessCaptureResult RunProcessCapture(const std::vector<std::string>& argv) {
   const pid_t pid = fork();
   if (pid < 0) {
     const int e = errno;
+    if (input_fd >= 0) close(input_fd);
     close(pipes[0]);
     close(pipes[1]);
     capture.process.error = std::string("fork failed: ") + std::strerror(e);
@@ -142,6 +167,10 @@ ProcessCaptureResult RunProcessCapture(const std::vector<std::string>& argv) {
 
   if (pid == 0) {
     close(pipes[0]);
+    if (input_fd >= 0) {
+      if (dup2(input_fd, STDIN_FILENO) < 0) _exit(127);
+      close(input_fd);
+    }
     dup2(pipes[1], STDOUT_FILENO);
     dup2(pipes[1], STDERR_FILENO);
     close(pipes[1]);
@@ -150,6 +179,7 @@ ProcessCaptureResult RunProcessCapture(const std::vector<std::string>& argv) {
   }
 
   capture.process.launched = true;
+  if (input_fd >= 0) close(input_fd);
   close(pipes[1]);
 
   char buf[4096];

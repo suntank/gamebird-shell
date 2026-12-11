@@ -46,8 +46,8 @@ int main(int argc, char** argv) {
   DrawScrapeProgress(s,t,24,42,20,2,2,false,"Super Metroid","Downloading artwork"); save("08-scrape");
   DrawUpdate(s,t,"INSTALLING",62,12,true,true,"Installing system packages. Please wait.",
              "c8cf121789", "c8cf121789", "a123456789", 600); save("09-update");
-  DrawWifi(s,t,WifiView::Overview,"GameBird Home",80,true,"US",{},0,"",0,""); save("10-wifi");
-  DrawWifi(s,t,WifiView::Networks,"GameBird Home",80,true,"US",{{"GameBird Home",80,true,true},{"A very long wireless network name",40,true,false}},1,"",0,""); save("11-networks");
-  DrawWifi(s,t,WifiView::Password,"GameBird Home",80,true,"US",{},8,"password",0,""); save("12-password");
-  DrawWifi(s,t,WifiView::Country,"",0,true,"US",{},8,"GB",0,""); save("13-country");
+  DrawWifi(s,t,WifiView::Overview,"GameBird Home","192.168.100.200",true,80,true,"US",{},0,"",0,""); save("10-wifi");
+  DrawWifi(s,t,WifiView::Networks,"GameBird Home","",false,80,true,"US",{{"GameBird Home",80,true,true},{"A very long wireless network name",40,true,false}},1,"",0,""); save("11-networks");
+  DrawWifi(s,t,WifiView::Password,"GameBird Home","",false,80,true,"US",{},8,"aBc!Def123",0,""); save("12-password");
+  DrawWifi(s,t,WifiView::Country,"","",false,0,true,"US",{},8,"GB",0,""); save("13-country");
 }

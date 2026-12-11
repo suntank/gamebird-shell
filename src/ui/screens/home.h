@@ -1,6 +1,8 @@
 #pragma once
 
+#include <array>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "render/surface_240.h"
@@ -28,6 +30,12 @@ enum class WifiView {
   Networks,
   Password,
   Country,
+};
+
+inline constexpr std::array<std::string_view, 3> kWifiKeyboardPages = {
+    "abcdefghijklmnopqrstuvwxyz0123456789",
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+    "!@#$%^&*()-_=+[]{};:,.?/\\|~`'\"<>    ",
 };
 
 void DrawHome(render::Surface240& surface,
@@ -88,6 +96,8 @@ void DrawWifi(render::Surface240& surface,
               const render::Theme& theme,
               WifiView view,
               const std::string& connected_ssid,
+              const std::string& ipv4,
+              bool connected,
               int connected_signal,
               bool wifi_enabled,
               const std::string& country,
