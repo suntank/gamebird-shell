@@ -41,8 +41,9 @@ void DrawKeyboard(render::Surface240& surface, const render::Theme& theme,
     const int x = kStartX + (i % kColumns) * kCellWidth;
     const int y = kStartY + (i / kColumns) * kCellHeight;
     const bool active = i == selected;
-    surface.FillRect(x, y, 28, 15, active ? theme.accent : theme.bg);
-    surface.StrokeRect(x, y, 28, 15, active ? theme.text : theme.panel_border);
+    if (active) widgets::DrawSelection(surface, theme, {x, y, 28, 15});
+    else surface.FillRect(x, y, 28, 15, theme.bg);
+    surface.StrokeRect(x, y, 28, 15, active ? theme.gold : theme.panel_border);
     std::string glyph(1, chars[static_cast<std::size_t>(i)]);
     if (glyph == " ") glyph = "_";
     widgets::DrawText(surface, x + 11, y + 4, glyph, theme.text, 1, true);
@@ -61,8 +62,9 @@ void DrawCountryKeyboard(render::Surface240& surface, const render::Theme& theme
     const int x = kStartX + (i % kColumns) * kCellWidth;
     const int y = kStartY + (i / kColumns) * kCellHeight;
     const bool active = i == selected;
-    surface.FillRect(x, y, 22, 16, active ? theme.accent : theme.bg);
-    surface.StrokeRect(x, y, 22, 16, active ? theme.text : theme.panel_border);
+    if (active) widgets::DrawSelection(surface, theme, {x, y, 22, 16});
+    else surface.FillRect(x, y, 22, 16, theme.bg);
+    surface.StrokeRect(x, y, 22, 16, active ? theme.gold : theme.panel_border);
     widgets::DrawContentText(surface, x + 8, y + 4, std::string(1, kChars[i]),
                       theme.text, 1);
   }
@@ -120,13 +122,17 @@ void DrawWifi(render::Surface240& surface,
       widgets::DrawContentText(surface, 16, 90, "NO NETWORKS FOUND", theme.text_dim, 1);
     }
     const int first = std::max(0, selected - 4);
+    for (int row = 0; row < 7 && first + row < static_cast<int>(networks.size()); ++row)
+      surface.FillRect(16, 44 + row * 22, 208, 19, theme.panel);
+    if (selected >= 0 && selected < static_cast<int>(networks.size())) {
+      const int offset = std::max(0, theme.previous_index - 4) == first ?
+          widgets::SelectionOffset(theme, selected, first, 22) : 0;
+      widgets::DrawSelection(surface, theme, {16, 44 + (selected - first) * 22 + offset, 208, 19});
+    }
     for (int row = 0; row < 7 && first + row < static_cast<int>(networks.size()); ++row) {
       const int i = first + row;
       const auto& network = networks[static_cast<std::size_t>(i)];
       const int y = 44 + row * 22;
-      const bool active = i == selected;
-      surface.FillRect(16, y, 208, 19, active ? theme.accent : theme.bg);
-      if (active) surface.FillRect(16, y, 3, 19, theme.accent);
       widgets::DrawContentText(surface, 22, y + 5, network.active ? "*" : " ",
                         theme.text, 1);
       widgets::DrawContentText(surface, 32, y + 5, Fit(network.ssid, 22),
@@ -169,7 +175,7 @@ void DrawWifi(render::Surface240& surface,
   widgets::DrawContentText(surface, 16, 60, "NEW CODE: " + (password_or_country.empty() ? std::string("__") : password_or_country), theme.text, 1);
   widgets::DrawContentText(surface, 16, 80, "Choose two country letters", theme.text_dim, 1);
   DrawCountryKeyboard(surface, theme, selected);
-  if (!status.empty()) widgets::DrawContentText(surface, 16, 202, Fit(status, 34), theme.text_dim, 1);
+  if (!status.empty()) widgets::DrawContentText(surface, 16, 196, Fit(status, 34), theme.text_dim, 1);
   widgets::DrawMenuFooter(surface, theme, "A:TYPE Y:DEL X:SET B:BACK");
 }
 

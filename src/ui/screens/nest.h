@@ -7,6 +7,7 @@
 #include "platform/platform.h"
 #include "render/surface_240.h"
 #include "render/theme.h"
+#include "ui/ui_state.h"
 
 namespace gb::ui::screens {
 
@@ -24,6 +25,7 @@ class NestController {
   void Open();
   // True means return to the shell. B from Nest's home relocks the PIN.
   bool HandleButton(platform::Button button);
+  MenuPosition Position() const;
   // Poll completed work without blocking; true requests a repaint.
   bool Tick();
   void Draw(render::Surface240& surface, const render::Theme& theme) const;

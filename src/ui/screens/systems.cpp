@@ -74,12 +74,29 @@ void DrawSystems(render::Surface240& surface,
       DrawCenteredText(surface, 140, FitText(item.name, 18), theme.text, 2);
     }
 
-    DrawCenteredText(surface, 177,
+    DrawCenteredText(surface, 174,
                      std::to_string(item.game_count) +
                          (item.game_count == 1 ? " GAME" : " GAMES"),
-                     theme.text_dim);
+                     theme.text);
 
     if (systems.size() > 1) {
+      const int offset = static_cast<int>((1.f - theme.glint) * 5);
+      for (int i = 0; i < 7; ++i) {
+        surface.FillRect(26 + i - offset, 81 - i, 3, 3, theme.accent);
+        surface.FillRect(26 + i - offset, 81 + i, 3, 3, theme.accent);
+        surface.FillRect(211 - i + offset, 81 - i, 3, 3, theme.accent);
+        surface.FillRect(211 - i + offset, 81 + i, 3, 3, theme.accent);
+      }
+      const int dots = std::min(15, static_cast<int>(systems.size()));
+      const int first = std::clamp(current - dots / 2, 0, static_cast<int>(systems.size()) - dots);
+      for (int i = 0; i < dots; ++i) {
+        const bool active = first + i == current;
+        const int x = 120 - dots * 5 + i * 10;
+        surface.FillRect(x + (active ? 1 : 3), 187, active ? 8 : 4, 3,
+                         active ? theme.gold : theme.panel_border);
+      }
+      widgets::DrawSparkle(surface, 181, 54, offset, theme.gold);
+      widgets::DrawSparkle(surface, 57, 114, offset - 1, theme.accent);
       const int previous =
           (current + static_cast<int>(systems.size()) - 1) % systems.size();
       const int next = (current + 1) % systems.size();

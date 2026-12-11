@@ -22,6 +22,15 @@ constexpr std::uint16_t Rgb565(const std::uint8_t r,
                                     ((b & 0xF8u) >> 3));
 }
 
+// Interpolate each RGB565 channel independently. Amount ranges from 0 to 256.
+constexpr std::uint16_t Mix565(std::uint16_t from, std::uint16_t to, int amount) {
+  const auto mix = [&](int mask) {
+    return (((from & mask) * (256 - amount) + (to & mask) * amount + (mask & -mask) * 128)
+            >> 8) & mask;
+  };
+  return static_cast<std::uint16_t>(mix(0xf800) | mix(0x07e0) | mix(0x001f));
+}
+
 class Surface240 {
  public:
   Surface240();

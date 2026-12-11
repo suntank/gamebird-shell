@@ -75,6 +75,12 @@ void Surface240::BlitScaled(const std::uint16_t* source,
   if (x0 >= x1 || y0 >= y1) {
     return;
   }
+  if (!alpha && x == 0 && y == 0 && width == kSurfaceWidth &&
+      height == kSurfaceHeight && source_width == width && source_height == height) {
+    std::copy_n(source, width * height, pixels_.begin());
+    MarkDirty(0, 0, width, height);
+    return;
+  }
   for (int dst_y = y0; dst_y < y1; ++dst_y) {
     const int src_y = std::min(source_height - 1,
                                ((dst_y - y) * source_height) / height);
@@ -102,6 +108,10 @@ void Surface240::ClearDirtyRects() { dirty_rects_.clear(); }
 const std::vector<Rect>& Surface240::DirtyRects() const { return dirty_rects_; }
 
 void Surface240::MarkDirty(const int x, const int y, const int w, const int h) {
+  // A full repaint already includes every subsequent glyph and sprite.
+  if (w == kSurfaceWidth && h == kSurfaceHeight) dirty_rects_.clear();
+  else if (!dirty_rects_.empty() && dirty_rects_.front().w == kSurfaceWidth &&
+           dirty_rects_.front().h == kSurfaceHeight) return;
   dirty_rects_.push_back(Rect{x, y, w, h});
 }
 

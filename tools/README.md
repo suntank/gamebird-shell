@@ -19,10 +19,11 @@ cmake --build build --target ui_preview -j2
 The output contains PPM images for browsing, settings, tools, details, progress,
 and all Wi-Fi views. Fixtures use sample data and do not change saved settings.
 
-Menus share `src/ui/widgets/chrome.h`: 16-pixel content margins, a compact
-header, a separated control footer, and a common progress bar. All menus use the
-bundled systemback wallpaper with white labels. Lists use blue selection
-highlights, vertically centered labels, and a scroll-position marker.
+Menus share `src/ui/widgets/chrome.h` for title bars, keycaps, highlights and
+progress bars. The previews show settled frames. Run
+`ctest --test-dir build -R menu_feedback_test --output-on-failure` to check
+intermediate frames, rapid transitions, sound envelopes and the SDL dummy
+audio device. Nest retains its dark background for long-form reading.
 
 To render the new Continue, game menu, and system menu using the actual shell
 router and an isolated fixture catalog, build with tests enabled and run:

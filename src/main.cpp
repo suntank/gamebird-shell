@@ -31,6 +31,7 @@
 #include "db/db.h"
 #include "db/queries.h"
 #include "platform/input_evdev.h"
+#include "platform/audio_sdl.h"
 #include "platform/battery_ina219.h"
 #include "platform/platform.h"
 #include "platform/platform_fbdev.h"
@@ -41,6 +42,7 @@
 #include "render/theme.h"
 #include "scrape/jobs.h"
 #include "ui/screens/home.h"
+#include "ui/menu_motion.h"
 #include "ui/screens/update.h"
 #include "ui/screens/nest.h"
 #include "ui/ui_state.h"
@@ -1310,13 +1312,17 @@ std::vector<std::string> BuildGameRows(const LibraryState& lib) {
   return out;
 }
 
-std::vector<std::string> BuildGameBrowserTitles(const LibraryState& lib) {
-  std::vector<std::string> out;
-  out.reserve(lib.games.size());
-  for (const auto& game : lib.games) {
-    out.push_back(game.title);
-  }
-  return out;
+// An animated browser only needs the titles immediately around the cover.
+// Avoid copying the whole ROM library for every frame.
+std::pair<std::vector<std::string>, int> GameBrowserWindow(const LibraryState& lib) {
+  const int count = static_cast<int>(lib.games.size());
+  if (!count) return {};
+  const int current = std::clamp(lib.game_selected, 0, count - 1);
+  std::vector<std::string> titles;
+  if (count > 1) titles.push_back(lib.games[(current + count - 1) % count].title);
+  titles.push_back(lib.games[current].title);
+  if (count > 2) titles.push_back(lib.games[(current + 1) % count].title);
+  return {std::move(titles), count > 1 ? 1 : 0};
 }
 
 std::string LibraryUiSignature(const LibraryState& lib) {
@@ -1339,14 +1345,16 @@ std::string LibraryUiSignature(const LibraryState& lib) {
 
 std::vector<std::string> BuildSettingsRows(const LibraryState& lib) {
   return {
-      std::string("Diagnostics Overlay: ") +
+      std::string("Diagnostics: ") +
           (lib.settings.show_diagnostics ? "ON" : "OFF"),
       std::string("Show Hidden Games: ") +
           (lib.settings.show_hidden_games ? "ON" : "OFF"),
       std::string("Scraper: ") +
           (lib.settings.scrape_provider == "none" ? "OFF" : "LIBRETRO"),
-      "Scrape Missing Artwork",
+      "Scrape Missing Art",
       "Input Setup",
+      std::string("Menu Sounds: ") + (lib.settings.menu_sounds ? "ON" : "OFF"),
+      std::string("Menu Animations: ") + (lib.settings.menu_animations ? "ON" : "OFF"),
       "Save Settings",
   };
 }
@@ -1433,7 +1441,7 @@ bool ApplyUpdateStatus(LibraryState& lib, UpdateStatus next) {
   lib.update_status = std::move(next);
   const bool available = lib.update_status.os_updates > 0 || lib.update_status.shell_update;
   if (available && !UpdateIsBusy(lib.update_status) && !lib.update_notice_announced) {
-    lib.update_notice_until_ms = gb::core::NowMs() + 8000;
+    lib.update_notice_until_ms = gb::core::NowMs() + 5000;
     lib.update_notice_announced = true;
   } else if (!available) {
     lib.update_notice_announced = false;
@@ -3841,13 +3849,10 @@ void HandleButton(gb::platform::Button button,
       break;
 
     case gb::ui::Screen::Settings:
-      if (button == gb::platform::Button::Up) {
-        lib.settings_selected = (lib.settings_selected + 5) % 6;
-        ui.needs_redraw = true;
-        return;
-      }
-      if (button == gb::platform::Button::Down) {
-        lib.settings_selected = (lib.settings_selected + 1) % 6;
+      if (button == gb::platform::Button::Up || button == gb::platform::Button::Down) {
+        const int count = static_cast<int>(BuildSettingsRows(lib).size());
+        const int delta = button == gb::platform::Button::Up ? -1 : 1;
+        lib.settings_selected = (lib.settings_selected + count + delta) % count;
         ui.needs_redraw = true;
         return;
       }
@@ -3879,6 +3884,12 @@ void HandleButton(gb::platform::Button button,
         } else if (lib.settings_selected == 4) {
           ui.screen = gb::ui::Screen::InputSetup;
           lib.status = "Input setup";
+        } else if (lib.settings_selected == 5) {
+          lib.settings.menu_sounds = !lib.settings.menu_sounds;
+          lib.status = "Save Settings to keep changes";
+        } else if (lib.settings_selected == 6) {
+          lib.settings.menu_animations = !lib.settings.menu_animations;
+          lib.status = "Save Settings to keep changes";
         } else {
           if (SaveInputSettings(args, lib, lib.status)) {
             lib.status = "settings saved";
@@ -4652,11 +4663,14 @@ void DrawUpdateNotice(gb::render::Surface240& surface,
       (lib.update_status.os_updates <= 0 && !lib.update_status.shell_update)) {
     return;
   }
-  surface.FillRect(18, 154, 204, 58, theme.bg);
-  surface.StrokeRect(18, 154, 204, 58, theme.accent);
-  gb::ui::widgets::DrawText(surface, 50, 166, "UPDATE AVAILABLE", theme.text, 1);
-  gb::ui::widgets::DrawText(surface, 34, 184, "GO TO TOOLS > SYSTEM UPDATE",
-                            theme.text, 1);
+  // Use the home subtitle or the control strip, leaving all actions visible.
+  const bool home = screen == gb::ui::Screen::Home;
+  const int y = home ? 32 : 210;
+  if (!home) surface.FillRect(8, 209, 224, 29, theme.bg);
+  surface.FillRect(16, y, 208, 17, theme.bg);
+  gb::ui::widgets::DrawSparkle(surface, 25, y + 8, 3, theme.gold);
+  gb::ui::widgets::DrawText(surface, 35, y + 5, "UPDATE READY", theme.gold);
+  gb::ui::widgets::DrawText(surface, 115, y + 5, "TOOLS > UPDATE", theme.text);
 }
 
 void DrawScreen(gb::render::Surface240& surface,
@@ -4700,9 +4714,9 @@ void DrawScreen(gb::render::Surface240& surface,
     }
     case gb::ui::Screen::GameList: {
       if (lib.game_list_view == GameListView::System) {
-        const auto titles = BuildGameBrowserTitles(lib);
+        const auto [titles, cursor] = GameBrowserWindow(lib);
         gb::ui::screens::DrawGameBrowser(
-            surface, theme, GameListTitle(lib), titles, lib.game_selected,
+            surface, theme, GameListTitle(lib), titles, cursor,
             lib.details_ready ? lib.details.box_art_path : "", lib.status);
       } else {
         const auto rows = BuildGameRows(lib);
@@ -5193,6 +5207,28 @@ gb::platform::Button ShellNavigationButton(const gb::platform::Button button) {
   }
 }
 
+gb::ui::MenuPosition CurrentPosition(const gb::ui::UIState& state, const LibraryState& lib) {
+  using gb::ui::Screen;
+  switch (state.screen) {
+    case Screen::Home: return {0, state.home_selected};
+    case Screen::Nest: return lib.nest ? lib.nest->Position() : gb::ui::MenuPosition{};
+    case Screen::GameMenu:
+    case Screen::SystemMenu: return {0, lib.context_selected};
+    case Screen::Settings: return {0, lib.settings_selected};
+    case Screen::Tools: return {0, lib.tools_selected};
+    case Screen::LaunchOptions: return {0, lib.launch_options_selected};
+    case Screen::Systems: return {0, lib.system_selected, true};
+    case Screen::GameList:
+      return {static_cast<int>(lib.game_list_view), lib.game_selected,
+              lib.game_list_view == GameListView::System};
+    case Screen::Wifi: return {static_cast<int>(lib.wifi_view), lib.wifi_selected};
+    case Screen::Bluetooth:
+      return {lib.bluetooth_show_paired, lib.bluetooth_show_paired ?
+              lib.bluetooth_paired_selected : lib.bluetooth_scanned_selected};
+    default: return {};
+  }
+}
+
 int RunUiLoop(const std::function<bool(gb::platform::InputFrame&, int)>& poll_input,
               const std::function<void(const gb::render::Surface240&)>& present,
               const std::function<int(int, std::string&)>& launch_game,
@@ -5214,12 +5250,98 @@ int RunUiLoop(const std::function<bool(gb::platform::InputFrame&, int)>& poll_in
   }
   std::uint64_t next_library_refresh_ms = gb::core::NowMs() + 2000;
 
+  gb::ui::MenuMotion motion;
+  gb::platform::MenuAudio audio;
+  if (lib.settings.menu_sounds) audio.Prepare();
+  // Both presenters feed this path after remapping and chord/release filtering.
+  const auto dispatch = [&](gb::platform::Button button) {
+    using gb::platform::Button;
+    using gb::platform::MenuCue;
+    using gb::ui::Screen;
+    using Effect = gb::ui::MenuMotion::Effect;
+    const auto screen = state.screen;
+    const auto before = CurrentPosition(state, lib);
+    const bool favorite = lib.menu_game.is_favorite;
+    const bool pending = std::exchange(state.needs_redraw, false);
+    HandleButton(button, state, lib, db, args);
+    if (!state.needs_redraw) {
+      state.needs_redraw = pending;
+      return;
+    }
+    lib.update_notice_until_ms = 0;
+
+    const auto after = CurrentPosition(state, lib);
+    const bool page = state.screen != screen || before.view != after.view;
+    const bool back = button == Button::B || (button == Button::Start &&
+        (screen == Screen::Home || screen == Screen::GameMenu || screen == Screen::SystemMenu));
+    const bool horizontal = button == Button::Left || button == Button::Right;
+    const bool direction = horizontal || button == Button::Up || button == Button::Down;
+    if (!page && direction && before.index == after.index &&
+        screen != Screen::Nest && !(horizontal && (before.carousel || screen == Screen::LaunchOptions)))
+      return;
+    if (!page && !direction && button != Button::A && button != Button::B &&
+        (screen == Screen::Home || screen == Screen::GameMenu || screen == Screen::SystemMenu))
+      return;
+
+    auto cue = MenuCue::Toggle;
+    auto effect = Effect::Focus;
+    if (page) {
+      cue = back ? MenuCue::Back : MenuCue::Open;
+      effect = back ? Effect::Back : Effect::Forward;
+    } else if (direction) {
+      cue = MenuCue::Move;
+      const bool reverse = button == Button::Left || button == Button::Up;
+      if (before.carousel) {
+        if (horizontal || screen == Screen::Systems)
+          effect = reverse ? Effect::Left : Effect::Right;
+        else
+          effect = reverse ? Effect::Up : Effect::Down;
+      }
+    } else if (back) {
+      cue = MenuCue::Back;
+    } else if (screen == Screen::GameMenu && !favorite && lib.menu_game.is_favorite) {
+      cue = MenuCue::Reward;
+    } else if (screen == Screen::Home && button == Button::A && !state.continue_available) {
+      cue = MenuCue::Unavailable;
+    } else if (screen == Screen::Settings && lib.status == "settings saved") {
+      cue = MenuCue::Reward;
+    }
+
+    if (!lib.settings.menu_sounds) audio.Close();
+    else if (!lib.pending_launch_game_id && !lib.pending_launch_retroarch_menu)
+      audio.Play(cue, gb::core::NowMs());
+    if (lib.settings.menu_animations && state.frame_count)
+      motion.Start(effect, before.index, gb::core::NowMs(), surface);
+    else motion.Stop();
+  };
+
+  // A launch is already committed at this point. Complete a short hand-off
+  // and give the emulator exclusive access to audio before spawning it.
+  const auto leave_menu = [&] {
+    motion.Stop();
+    if (lib.settings.menu_animations) {
+      if (lib.settings.menu_sounds) audio.Play(gb::platform::MenuCue::Open, gb::core::NowMs());
+      gb::ui::FadeOut(surface, present);
+    }
+    audio.Close();
+    surface.Clear(0);
+    present(surface);
+  };
+  const auto return_to_menu = [&] {
+    if (lib.settings.menu_sounds) audio.Prepare();
+    if (lib.settings.menu_animations)
+      motion.Start(gb::ui::MenuMotion::Effect::Forward, -1, gb::core::NowMs(), surface);
+    lib.ignore_input_until_ms = gb::core::NowMs() + kPostLaunchInputBlockMs;
+    state.needs_redraw = true;
+  };
+
   while (state.running) {
     gb::platform::InputFrame frame;
 
     const bool update_busy = state.screen == gb::ui::Screen::Update && UpdateIsBusy(lib.update_status);
-    const int wait_ms = state.needs_redraw ? 0 :
-        (update_busy ? 100 : (lib.nest && lib.nest->Busy() ? 33 : 250));
+    const int idle_ms = update_busy ? 100 : (lib.nest && lib.nest->Busy() ? 33 : 250);
+    const auto now_ms = gb::core::NowMs();
+    const int wait_ms = audio.Update(now_ms, state.needs_redraw ? 0 : motion.WaitMs(now_ms, idle_ms));
     const bool has_input = poll_input(frame, wait_ms);
 
     if (frame.devices_changed) {
@@ -5315,7 +5437,7 @@ int RunUiLoop(const std::function<bool(gb::platform::InputFrame&, int)>& poll_in
             lib.battery_start_held = false;
             lib.battery_start_chord_used = false;
             if (!held_long && !chord_used) {
-              HandleButton(shell_button, state, lib, db, args);
+              dispatch(shell_button);
             } else {
               state.needs_redraw = true;
             }
@@ -5359,7 +5481,7 @@ int RunUiLoop(const std::function<bool(gb::platform::InputFrame&, int)>& poll_in
           }
           continue;
         }
-        HandleButton(shell_button, state, lib, db, args);
+        dispatch(shell_button);
       }
     }
 
@@ -5369,6 +5491,8 @@ int RunUiLoop(const std::function<bool(gb::platform::InputFrame&, int)>& poll_in
         lib.pending_scrape_begin || lib.pending_wifi_action != PendingWifiAction::None ||
         lib.pending_bluetooth_action != PendingBluetoothAction::None ||
         lib.pending_launch_game_id != 0 || lib.pending_launch_retroarch_menu) {
+      // Never leave a half-faded message on screen during blocking work.
+      motion.Stop();
       surface.ClearDirtyRects();
       DrawScreen(surface, state, theme, gb::core::NowMs(), lib);
       present(surface);
@@ -5416,6 +5540,10 @@ int RunUiLoop(const std::function<bool(gb::platform::InputFrame&, int)>& poll_in
     UpdateBatteryHud(battery, state, lib);
     UpdateTvModeState(state, lib);
     const auto update_now_ms = gb::core::NowMs();
+    if (lib.update_notice_until_ms && update_now_ms >= lib.update_notice_until_ms) {
+      lib.update_notice_until_ms = 0;
+      state.needs_redraw = true;
+    }
     if (lib.update_last_read_ms == 0 ||
         update_now_ms - lib.update_last_read_ms >= 1000) {
       if (ReadUpdateStatus(lib)) state.needs_redraw = true;
@@ -5535,9 +5663,7 @@ int RunUiLoop(const std::function<bool(gb::platform::InputFrame&, int)>& poll_in
         ++state.frame_count;
       }
 
-      surface.ClearDirtyRects();
-      surface.Clear(gb::render::Rgb565(0, 0, 0));
-      present(surface);
+      leave_menu();
 
       const int game_id = lib.pending_launch_game_id;
       lib.pending_launch_game_id = 0;
@@ -5553,10 +5679,9 @@ int RunUiLoop(const std::function<bool(gb::platform::InputFrame&, int)>& poll_in
       lib.context_selected = 0;
       state.screen = return_to_nest ? gb::ui::Screen::Nest : gb::ui::Screen::GameMenu;
       lib.status = launch_status;
-      lib.ignore_input_until_ms = gb::core::NowMs() + kPostLaunchInputBlockMs;
       ReloadGameList(db, lib);
       LoadSystems(db, lib);
-      state.needs_redraw = true;
+      return_to_menu();
       continue;
     }
 
@@ -5570,27 +5695,24 @@ int RunUiLoop(const std::function<bool(gb::platform::InputFrame&, int)>& poll_in
         ++state.frame_count;
       }
 
-      surface.ClearDirtyRects();
-      surface.Clear(gb::render::Rgb565(0, 0, 0));
-      present(surface);
+      leave_menu();
 
       lib.pending_launch_retroarch_menu = false;
 
       std::string launch_status;
       launch_retroarch_menu(launch_status);
       lib.status = launch_status;
-      lib.ignore_input_until_ms = gb::core::NowMs() + kPostLaunchInputBlockMs;
-      state.needs_redraw = true;
-      continue;
-    }
-
-    if (!state.needs_redraw) {
+      return_to_menu();
       continue;
     }
 
     const auto frame_start_ms = gb::core::NowMs();
+    if (!state.needs_redraw && motion.WaitMs(frame_start_ms, idle_ms) > 0) continue;
+
     surface.ClearDirtyRects();
-    DrawScreen(surface, state, theme, frame_start_ms, lib);
+    const auto frame_theme = motion.Frame(theme, frame_start_ms);
+    DrawScreen(surface, state, frame_theme, frame_start_ms, lib);
+    motion.Composite(surface);
     present(surface);
 
     state.needs_redraw = false;

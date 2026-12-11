@@ -101,6 +101,8 @@ bool LoadRuntimeSettings(const std::string& path,
   if (ExtractBool(text, "show_hidden_games", v)) {
     out.show_hidden_games = v;
   }
+  ExtractBool(text, "menu_sounds", out.menu_sounds);
+  ExtractBool(text, "menu_animations", out.menu_animations);
   if (ExtractBool(text, "enable_bluetooth_gamepads", v)) {
     out.enable_bluetooth_gamepads = v;
   }
@@ -144,6 +146,8 @@ bool SaveRuntimeSettings(const std::string& path,
       << (settings.show_diagnostics ? "true" : "false") << ",\n";
   out << "  \"show_hidden_games\": "
       << (settings.show_hidden_games ? "true" : "false") << ",\n";
+  out << "  \"menu_sounds\": " << (settings.menu_sounds ? "true" : "false") << ",\n";
+  out << "  \"menu_animations\": " << (settings.menu_animations ? "true" : "false") << ",\n";
   out << "  \"enable_bluetooth_gamepads\": "
       << (settings.enable_bluetooth_gamepads ? "true" : "false") << ",\n";
   out << "  \"preferred_input_device\": \""

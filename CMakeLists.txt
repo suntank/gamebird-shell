@@ -167,6 +167,7 @@ if(BUILD_TESTING)
     src/ui/screens/systems.cpp
     src/ui/screens/game_list.cpp
     src/ui/widgets/list.cpp
+    src/ui/widgets/chrome.cpp
     src/ui/widgets/text.cpp
     src/render/image_cache.cpp
     src/render/surface_240.cpp
@@ -248,6 +249,7 @@ add_library(gbshell_runtime OBJECT
   src/core/retroarch_input.cpp
   src/core/settings.cpp
   src/ui/ui_state.cpp
+  src/ui/menu_motion.cpp
   src/ui/screens/home.cpp
   src/ui/screens/systems.cpp
   src/ui/screens/game_list.cpp
@@ -259,6 +261,7 @@ add_library(gbshell_runtime OBJECT
   src/ui/screens/update.cpp
   src/ui/screens/nest.cpp
   src/ui/widgets/list.cpp
+  src/ui/widgets/chrome.cpp
   src/ui/widgets/grid.cpp
   src/ui/widgets/text.cpp
   src/ui/widgets/image.cpp
@@ -342,6 +345,11 @@ if(BUILD_TESTING)
   add_executable(ui_preview tools/ui_preview.cpp)
   target_link_libraries(ui_preview PRIVATE gbshell_runtime)
 
+  add_executable(menu_feedback_test tests/menu_feedback_test.cpp)
+  target_link_libraries(menu_feedback_test PRIVATE gbshell_runtime)
+  target_compile_options(menu_feedback_test PRIVATE -Wall -Wextra -Wpedantic)
+  add_test(NAME menu_feedback_test COMMAND menu_feedback_test)
+
   add_executable(nest_service_test tests/nest_service_test.cpp)
   target_link_libraries(nest_service_test PRIVATE gbshell_nest)
   target_compile_options(nest_service_test PRIVATE -Wall -Wextra -Wpedantic)
@@ -360,6 +368,7 @@ if(BUILD_TESTING)
 
   add_executable(nest_ui_test tests/nest_ui_test.cpp
     src/ui/widgets/list.cpp src/ui/widgets/text.cpp
+    src/ui/widgets/chrome.cpp
     src/render/image_cache.cpp src/render/surface_240.cpp src/render/theme.cpp)
   target_link_libraries(nest_ui_test PRIVATE gbshell_nest PNG::PNG JPEG::JPEG Threads::Threads)
   target_compile_options(nest_ui_test PRIVATE -Wall -Wextra -Wpedantic)

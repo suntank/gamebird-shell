@@ -7,6 +7,8 @@ namespace gb::core {
 struct RuntimeSettings {
   bool show_diagnostics = true;
   bool show_hidden_games = false;
+  bool menu_sounds = true;
+  bool menu_animations = true;
   bool enable_bluetooth_gamepads = true;
   std::string preferred_input_device;
   std::string input_profiles;

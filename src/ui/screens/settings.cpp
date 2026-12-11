@@ -12,7 +12,7 @@ void DrawSettings(render::Surface240& surface,
                   const int selected,
                   const std::string& status) {
   widgets::DrawMenuFrame(surface, theme, "SETTINGS");
-  widgets::DrawList(surface, 16, 40, 208, 150, 24, rows, selected, theme);
+  widgets::DrawList(surface, 16, 34, 208, 160, 20, rows, selected, theme, widgets::ListStyle::Options);
   if (!status.empty()) {
     widgets::DrawContentText(surface, 16, 196, status, theme.text_dim, 1);
   }

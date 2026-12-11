@@ -8,13 +8,14 @@ namespace gb::render {
 
 Theme DefaultTheme() {
   return Theme{
-      .bg = Rgb565(16, 67, 108),
-      .panel = Rgb565(28, 91, 145),
-      .panel_border = Rgb565(114, 180, 224),
-      .accent = Rgb565(37, 115, 177),
+      .bg = Rgb565(6, 24, 54),
+      .panel = Rgb565(10, 47, 87),
+      .panel_border = Rgb565(32, 116, 176),
+      .accent = Rgb565(73, 222, 255),
       .text = Rgb565(255, 255, 255),
-      .text_dim = Rgb565(255, 255, 255),
-      .success = Rgb565(142, 244, 184),
+      .text_dim = Rgb565(180, 219, 249),
+      .success = Rgb565(108, 246, 179),
+      .gold = Rgb565(255, 209, 72),
   };
 }
 

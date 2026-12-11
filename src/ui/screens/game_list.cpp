@@ -66,11 +66,19 @@ void DrawGameBrowser(render::Surface240& surface,
   if (artwork != nullptr) {
     render::BlitImageFit(surface, *artwork, art_bounds, theme.bg);
   } else {
-    surface.FillRect(art_bounds.x, art_bounds.y, art_bounds.w, art_bounds.h,
-                     theme.bg);
-    surface.StrokeRect(art_bounds.x, art_bounds.y, art_bounds.w, art_bounds.h,
-                       theme.panel_border);
-    DrawCenteredText(surface, 96, "NO ART", theme.text_dim, 2);
+    // Give games without scraped artwork a Game Bird cartridge.
+    surface.FillRect(81, 49, 80, 102, theme.bg);
+    surface.FillRect(77, 46, 86, 99, theme.panel_border);
+    surface.FillRect(80, 43, 80, 104, theme.panel_border);
+    surface.FillRect(81, 46, 78, 96, theme.panel);
+    surface.FillRect(86, 60, 68, 61, theme.bg);
+    surface.StrokeRect(86, 60, 68, 61, theme.accent);
+    widgets::DrawBird(surface, {94, 65, 52, 40});
+    DrawCenteredText(surface, 109, "GAME BIRD", theme.gold);
+    for (int i = 0; i < 3; ++i)
+      surface.FillRect(97, 126 + 4 * i, 46, 2, theme.panel_border);
+    widgets::DrawSparkle(surface, 176, 67, 3, theme.gold);
+    widgets::DrawSparkle(surface, 65, 126, 2, theme.accent);
   }
 
   widgets::DrawMenuFooter(surface, theme, "A:OPEN  B:BACK  START:MENU");
@@ -83,16 +91,15 @@ void DrawGameBrowser(render::Surface240& surface,
   const int previous =
       (current + static_cast<int>(games.size()) - 1) % games.size();
   const int next = (current + 1) % games.size();
-  DrawCenteredText(surface, 169, FitText(games[previous], 34), theme.text_dim);
-  surface.FillRect(16, 181, 208, 15, theme.panel_border);
-  surface.FillRect(16, 181, 3, 15, theme.accent);
-  DrawCenteredText(surface, 185, FitText(games[current], 34), theme.text);
-  DrawCenteredText(surface, 200, FitText(games[next], 34), theme.text_dim);
-
-  if (!status.empty()) {
-    surface.FillRect(16, 198, 208, 9, theme.panel);
-    DrawCenteredText(surface, 200, FitText(status, 34), theme.text);
-  }
+  if (games.size() > 1)
+    DrawCenteredText(surface, 167, FitText(games[previous], 34), theme.text_dim);
+  widgets::DrawSelection(surface, theme, {16, 177, 208, 19});
+  const auto& label = games[current];
+  const int width = widgets::MeasureReadableTextWidth(label);
+  if (width <= 196) widgets::DrawReadableText(surface, (240 - width) / 2, 181, label, theme.text);
+  else DrawCenteredText(surface, 183, FitText(label, 32), theme.text);
+  if (!status.empty()) DrawCenteredText(surface, 199, FitText(status, 34), theme.gold);
+  else if (games.size() > 2) DrawCenteredText(surface, 199, FitText(games[next], 34), theme.text_dim);
 }
 
 }  // namespace gb::ui::screens

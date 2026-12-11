@@ -4,6 +4,7 @@
 #undef main
 #include <iostream>
 #include <thread>
+#include <SDL2/SDL.h>
 #include "render/image_cache.h"
 #include <unistd.h>
 
@@ -192,6 +193,7 @@ int main(int argc, char** argv) {
   }
   {
     LibraryState tool_lib;
+    tool_lib.settings.menu_sounds = false;
     gb::ui::UIState tool_ui;
     tool_ui.screen = Screen::Tools;
     tool_lib.tools_selected = 4;
@@ -211,6 +213,50 @@ int main(int argc, char** argv) {
       nullptr, db, tool_lib, tool_args);
     Expect(presentations > 0 && fs::exists(tool_args.diagnostics_dir),
         "queued tool runs after feedback is presented");
+  }
+  {
+    LibraryState menus;
+    menus.settings.show_diagnostics = false;
+    menus.settings.menu_sounds = false;
+    int poll = 0;
+    RunUiLoop([&](gb::platform::InputFrame& input, int wait_ms) {
+        switch (++poll) {
+          case 1: return false;  // Initial home frame.
+          case 2: input.pressed = {Button::Up}; break;
+          case 3:
+            Expect(wait_ms <= 25, "motion polls input before the next animation frame");
+            input.pressed = {Button::A, Button::Up, Button::Up, Button::A};
+            break;
+          default:
+            Expect(wait_ms == 250, "disabling animations immediately restores idle polling");
+            input.quit_requested = true;
+        }
+        return true;
+      }, [](const gb::render::Surface240&) {},
+      [](int, std::string&) { return 0; }, [](std::string&) { return 0; },
+      nullptr, db, menus, args);
+    Expect(menus.settings_selected == 6 && !menus.settings.menu_animations &&
+           !menus.settings.menu_sounds, "rapid navigation reaches the correct independent toggle");
+  }
+  {
+    SDL_setenv("SDL_AUDIODRIVER", "dummy", 1);
+    LibraryState launch;
+    launch.pending_launch_retroarch_menu = true;
+    bool started = false, black = false;
+    int polls = 0;
+    RunUiLoop([&](gb::platform::InputFrame& input, int) {
+        if (++polls > 2) input.quit_requested = true;
+        return false;
+      }, [&](const gb::render::Surface240& frame) {
+        black = std::all_of(frame.Pixels(), frame.Pixels() + 240 * 240,
+                            [](auto pixel) { return pixel == 0; });
+      }, [](int, std::string&) { return 0; },
+      [&](std::string&) {
+        started = true;
+        Expect(black && !SDL_WasInit(SDL_INIT_AUDIO), "launcher yields display and audio before RetroArch");
+        return 0;
+      }, nullptr, db, launch, args);
+    Expect(started && !black && !SDL_WasInit(SDL_INIT_AUDIO), "shell paints on return and releases audio at exit");
   }
   RefreshContinue(db, lib, ui);
   Expect(ui.screen == Screen::Home && !ui.continue_available, "first boot shows useful empty Home");

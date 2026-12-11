@@ -14,6 +14,11 @@ struct Theme {
   std::uint16_t text;
   std::uint16_t text_dim;
   std::uint16_t success;
+  std::uint16_t gold;
+  // Defaults produce a settled frame for previews and reduced motion.
+  float glint = 1.f;
+  float travel = 0.f;
+  int previous_index = -1;
 };
 
 Theme DefaultTheme();

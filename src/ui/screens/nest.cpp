@@ -68,8 +68,9 @@ void Frame(render::Surface240& surface, const render::Theme& theme,
   const auto info = FitRead(counter, 144);
   const int info_width = static_cast<int>(info.size()) * 9;
   Large(surface, 8, 8, title, theme.text, info.empty() ? 224 : std::min(164, 216 - info_width));
-  if (!info.empty()) Read(surface, 232 - info_width, 10, info, kNestMuted);
+  if (!info.empty()) Read(surface, 232 - info_width, 10, info, theme.gold);
   surface.FillRect(8, 26, 224, 1, theme.panel_border);
+  surface.FillRect(8, 26, 32, 1, theme.accent);
 }
 void Footer(render::Surface240& surface, const render::Theme& theme,
             const std::string& first, const std::string& second = {}) {
@@ -133,18 +134,22 @@ void ReadList(render::Surface240& surface, const render::Theme& theme,
   if (!count) return;
   const int current = std::clamp(selected, 0, count - 1);
   const int first = std::clamp(current - 1, 0, std::max(0, count - visible));
+  for (int row = 0; row < visible && first + row < count; ++row)
+    surface.FillRect(8, y + row * height, 220, height - 4, kNestPanel);
+  const int prior_first = std::clamp(theme.previous_index - 1, 0, std::max(0, count - visible));
+  const int offset = prior_first == first ? widgets::SelectionOffset(theme, current, first, height) : 0;
+  widgets::DrawSelection(surface, theme, {8, y + (current - first) * height + offset, 220, height - 4});
   for (int row = 0; row < visible && first + row < count; ++row) {
     const int index = first + row, top = y + row * height;
-    surface.FillRect(8, top, 220, height - 4, index == current ? theme.accent : kNestPanel);
-    if (index == current) surface.FillRect(8, top + 4, 3, height - 12, theme.text);
     const auto lines = Wrap(rows[index], 17);
-    for (int line = 0; line < std::min(height >= 44 ? 2 : 1, static_cast<int>(lines.size())); ++line)
-      Large(surface, 16, top + 7 + line * 17, lines[line], theme.text, 204);
+    const int n = std::min(height >= 44 ? 2 : 1, static_cast<int>(lines.size()));
+    for (int line = 0; line < n; ++line)
+      Large(surface, 16, top + (height - 4 - n * 17 + 3) / 2 + line * 17, lines[line], theme.text, 204);
   }
   if (count > visible) {
     const int track = visible * height - 4, thumb = std::max(12, track * visible / count);
     surface.FillRect(232, y, 2, track, theme.panel_border);
-    surface.FillRect(232, y + (track - thumb) * first / (count - visible), 2, thumb, theme.text);
+    surface.FillRect(232, y + (track - thumb) * first / (count - visible), 2, thumb, theme.accent);
   }
 }
 void NestMark(render::Surface240& surface, const render::Theme& theme,
@@ -171,7 +176,7 @@ void Stars(render::Surface240& surface, const render::Theme& theme,
       ".#########.", "..#######..", "...#####...", "..###.###..",
       "..##...##..", ".##.....##.", ".#.......#."};
   for (int star = 0; star < 5; ++star) {
-    const auto color = star < rating ? theme.accent : theme.panel_border;
+    const auto color = star < rating ? theme.gold : theme.panel_border;
     const int left = x + star * 17 * scale;
     for (int row = 0; row < 11; ++row)
       for (int column = 0; column < 11; ++column)
@@ -558,6 +563,25 @@ void NestController::Open() {
     result.library_changed = api.RefreshLaunchers();
     return result;
   }});
+}
+
+MenuPosition NestController::Position() const {
+  const auto& s = *impl_;
+  using View = Impl::View;
+  const int view = static_cast<int>(s.view);
+  switch (s.view) {
+    case View::Home: return {view, s.home_selected};
+    case View::Installed: return {view, s.installed_selected, true};
+    case View::Catalog: return {view, s.catalog_selected, true};
+    case View::Artwork: return {view, s.screenshot, true};
+    case View::Filters: return {view, s.filter_selected};
+    case View::Updates: return {view, s.update_selected};
+    case View::Parental: return {view, s.parental_selected};
+    case View::Pin: return {view, s.pin_cursor};
+    case View::Rating: return {view, s.pending_rating};
+    case View::Detail: return {view, s.scroll};
+    default: return {view};
+  }
 }
 
 bool NestController::HandleButton(const Button button) {
@@ -974,8 +998,8 @@ void NestController::Draw(render::Surface240& surface, const render::Theme& them
     const auto& digits = s.confirming_pin ? s.confirmation : s.pin;
     for (int i = 0; i < 4; ++i) {
       const int x = 22 + i * 50;
-      surface.FillRect(x, 74, 44, 54, i == s.pin_cursor ? theme.accent : kNestPanel);
-      surface.StrokeRect(x, 74, 44, 54, i == s.pin_cursor ? theme.text : theme.panel_border);
+      if (i == s.pin_cursor) widgets::DrawSelection(surface, theme, {x, 74, 44, 54});
+      else surface.FillRect(x, 74, 44, 54, kNestPanel);
       Large(surface, x + 16, 94, std::to_string(digits[i]), theme.text);
     }
     Center(surface, 148, "UP/DOWN Change digit", kNestMuted);

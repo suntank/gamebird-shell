@@ -30,6 +30,14 @@ enum class HomeItem { Nest, Continue, Browse, Recent, Favorites, Tools, Settings
 constexpr int HomeIndex(HomeItem item) { return static_cast<int>(item); }
 constexpr int kHomeItemCount = HomeIndex(HomeItem::Count);
 
+// A snapshot before/after a press lets the shell distinguish browsing a
+// list from entering a sub-page, including screens with their own router.
+struct MenuPosition {
+  int view = 0;
+  int index = -1;
+  bool carousel = false;
+};
+
 struct UIState {
   Screen screen = Screen::Home;
   Screen menu_return_screen = Screen::Systems;

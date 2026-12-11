@@ -40,7 +40,9 @@ int main(int argc, char** argv) {
   }
   DrawGameBrowser(s,t,"Super Nintendo",{"Chrono Trigger","Super Metroid","The Legend of Zelda"},1,"",""); save("03-browser");
   DrawGameList(s,t,"FAVORITES",{"Chrono Trigger","Super Metroid","The Legend of Zelda: A Link to the Past"},2,""); save("04-favorites");
-  DrawSettings(s,t,{"Volume: 75%","Brightness: 80%","Theme: Default","Show hidden: OFF","Wi-Fi: Connected","Bluetooth: ON","Save settings"},4,"Settings saved"); save("05-settings");
+  DrawSettings(s,t,{"Diagnostics: OFF","Show Hidden Games: OFF","Scraper: LIBRETRO",
+      "Scrape Missing Art","Input Setup","Menu Sounds: ON","Menu Animations: ON",
+      "Save Settings"},5,"Settings saved"); save("05-settings");
   DrawTools(s,t,{"Wi-Fi","Bluetooth","Input setup","Live input test","Scrape library","System update"},5,""); save("06-tools");
   DrawDetails(s,t,"The Legend of Zelda: A Link to the Past","Super Nintendo","zelda-a-link-to-the-past.sfc",1991,"Action adventure",1,"Libretro","",true,false,""); save("07-details");
   DrawScrapeProgress(s,t,24,42,20,2,2,false,"Super Metroid","Downloading artwork"); save("08-scrape");

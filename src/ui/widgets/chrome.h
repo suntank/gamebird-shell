@@ -22,33 +22,17 @@ inline void DrawContentText(render::Surface240& surface, int x, int y,
   DrawText(surface, x, y, FitLabel(text, 224 - x, scale), color, scale);
 }
 
-inline void DrawMenuFrame(render::Surface240& surface, const render::Theme& theme,
-                          std::string_view title) {
-  render::DrawThemeBackground(surface, theme);
-  surface.FillRect(16, 16, 3, 8, theme.accent);
-  DrawText(surface, 25, 17, FitLabel(title, 198), theme.text);
-  surface.FillRect(16, 28, 208, 1, theme.panel_border);
-}
-
-inline void DrawMenuFooter(render::Surface240& surface, const render::Theme& theme,
-                           std::string_view controls) {
-  surface.FillRect(16, 208, 208, 1, theme.panel_border);
-  if (controls.size() <= 34) {
-    DrawText(surface, 16, 218, controls, theme.text_dim);
-  } else {
-    auto split = controls.rfind(' ', 34);
-    if (split == std::string_view::npos) split = 34;
-    DrawText(surface, 16, 212, controls.substr(0, split), theme.text_dim);
-    const auto next = split + (controls[split] == ' ' ? 1 : 0);
-    DrawText(surface, 16, 224, FitLabel(controls.substr(next), 208), theme.text_dim);
-  }
-}
-
-inline void DrawProgress(render::Surface240& surface, const render::Theme& theme,
-                         int y, int percent, bool finished = false) {
-  surface.FillRect(16, y, 208, 12, theme.bg);
-  const int width = 204 * std::clamp(percent, 0, 100) / 100;
-  surface.FillRect(18, y + 2, width, 8, finished ? theme.success : theme.accent);
-}
+void DrawMenuFrame(render::Surface240& surface, const render::Theme& theme,
+                   std::string_view title);
+void DrawMenuFooter(render::Surface240& surface, const render::Theme& theme,
+                    std::string_view controls);
+void DrawProgress(render::Surface240& surface, const render::Theme& theme,
+                  int y, int percent, bool finished = false);
+void DrawSparkle(render::Surface240& surface, int x, int y, int radius,
+                 std::uint16_t color);
+void DrawBird(render::Surface240& surface, render::Rect bounds);
+void DrawSelection(render::Surface240& surface, const render::Theme& theme,
+                   render::Rect bounds);
+int SelectionOffset(const render::Theme& theme, int current, int first, int step);
 
 }  // namespace gb::ui::widgets

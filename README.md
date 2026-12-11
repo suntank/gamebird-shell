@@ -70,6 +70,18 @@ Controls:
 - Live Input Test: press each control to mark it; `Select` returns (B is tested
   as an input here)
 
+### Menu effects
+
+**Settings → Menu Sounds** and **Settings → Menu Animations** are independent.
+Both start on, including for existing settings files. Press A to try a change,
+then choose **Save Settings** to keep it after a restart.
+
+The shell plays short synthesized sounds through SDL's default audio device
+on both the handheld and desktop. It releases the device before launching a
+game or RetroArch. The menus still work if audio is unavailable. Highlights
+and page transitions respond to each press immediately and stop redrawing
+when the motion finishes.
+
 ### Game Bird Nest
 
 **Game Bird Nest** is the first entry in the Start/main menu. It runs inside
