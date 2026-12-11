@@ -173,7 +173,7 @@ install_shell_payload() {
   mkdir -p "$target" "$target/build" /data/gamebird-shell/config
   rsync -a --delete \
     --exclude=.git --exclude=build --exclude=config --exclude=data \
-    --exclude=roms --exclude=apps \
+    --exclude=roms --exclude=apps --exclude=/tools/gamebird-vm/ \
     "$source_dir/" "$target/"
   rsync -a --delete "$source_dir/config/" "$target/config/"
   rsync -a \
