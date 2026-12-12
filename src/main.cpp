@@ -5847,6 +5847,7 @@ int RunFbdev(const Args& args, gb::db::Database& db, LibraryState& lib) {
         }
         input.ReleaseDeviceGrabs();
         const int rc = LaunchGameViaHelper(args, game_id, lib.pending_play_mode, status);
+        presenter.Invalidate();
         input.AcquireDeviceGrabs();
         return rc;
       },
@@ -5863,6 +5864,7 @@ int RunFbdev(const Args& args, gb::db::Database& db, LibraryState& lib) {
         }
         input.ReleaseDeviceGrabs();
         const int rc = LaunchRetroArchMenu(args, status);
+        presenter.Invalidate();
         input.AcquireDeviceGrabs();
         return rc;
       },

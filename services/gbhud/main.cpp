@@ -1,12 +1,9 @@
-#include <algorithm>
 #include <atomic>
 #include <csignal>
 #include <cstdint>
-#include <filesystem>
 #include <fstream>
 #include <set>
 #include <string>
-#include <vector>
 
 #include <arpa/inet.h>
 #include <linux/input.h>
@@ -15,6 +12,7 @@
 
 #include "core/time.h"
 #include "platform/input_evdev.h"
+#include "retroarch_process.h"
 
 namespace {
 
@@ -22,34 +20,9 @@ std::atomic<bool> running{true};
 
 void Stop(int) { running = false; }
 
-std::vector<pid_t> RetroArchPids() {
-  std::vector<pid_t> result;
-  std::error_code error;
-  for (const auto& entry : std::filesystem::directory_iterator("/proc", error)) {
-    if (error) break;
-    const std::string pid = entry.path().filename().string();
-    if (pid.empty() ||
-        !std::all_of(pid.begin(), pid.end(), [](const unsigned char c) {
-          return c >= '0' && c <= '9';
-        })) {
-      continue;
-    }
-    std::ifstream comm(entry.path() / "comm");
-    std::string name;
-    if (std::getline(comm, name) && name == "retroarch") {
-      try {
-        result.push_back(static_cast<pid_t>(std::stol(pid)));
-      } catch (...) {
-      }
-    }
-  }
-  return result;
-}
-
-bool RetroArchRunning() { return !RetroArchPids().empty(); }
-
 void StopRetroArch() {
-  for (const auto pid : RetroArchPids()) ::kill(pid, SIGTERM);
+  // Always rediscover the targets before sending a signal.
+  for (const auto pid : gb::hud::RetroArchPids("/proc")) ::kill(pid, SIGTERM);
 }
 
 bool SendRetroArchCommand(const std::string& command) {
@@ -101,7 +74,7 @@ int main() {
   std::uint64_t start_hold_started_ms = 0;
   std::uint64_t last_volume_adjust_ms = 0;
   std::uint64_t last_process_check_ms = 0;
-  bool retroarch_active = false;
+  pid_t retroarch_pid = 0;
   bool overlay_visible = false;
   bool critical_overlay = false;
 
@@ -111,15 +84,10 @@ int main() {
     const auto now = gb::core::NowMs();
 
     if (last_process_check_ms == 0 || now - last_process_check_ms >= 1000) {
-      const bool was_active = retroarch_active;
-      retroarch_active = RetroArchRunning();
+      const auto previous = retroarch_pid;
+      retroarch_pid = gb::hud::FindRetroArch("/proc", previous);
       last_process_check_ms = now;
-      if (!was_active && retroarch_active) {
-        // RetroArch always loads overlay page zero (hidden) for a new process.
-        overlay_visible = false;
-        critical_overlay = RuntimeOverlayIsCritical();
-      }
-      if (was_active && !retroarch_active) {
+      if (previous && previous != retroarch_pid) {
         start_devices.clear();
         select_devices.clear();
         start_hold_started_ms = 0;
@@ -127,8 +95,14 @@ int main() {
         overlay_visible = false;
         critical_overlay = false;
       }
+      if (retroarch_pid && previous != retroarch_pid) {
+        // RetroArch always loads overlay page zero (hidden) for a new process.
+        overlay_visible = false;
+        critical_overlay = RuntimeOverlayIsCritical();
+      }
     }
 
+    const bool retroarch_active = retroarch_pid != 0;
     for (const auto& event : frame.events) {
       if (!event.mapped_button) {
         continue;

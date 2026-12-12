@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 #include "core/logging.h"
+#include "platform/fbdev_rows.h"
 
 namespace gb::platform {
 
@@ -60,6 +61,8 @@ bool FbdevPresenter::Init(const std::string& fbdev_path) {
 
   line_length_ = static_cast<int>(finfo.line_length);
   bytes_per_pixel_ = static_cast<int>(vinfo.bits_per_pixel / 8);
+  spi_panel_ = std::strncmp(finfo.id, "panel-mipi-dbi", 14) == 0;
+  Invalidate();
   xres_ = static_cast<int>(vinfo.xres);
   yres_ = static_cast<int>(vinfo.yres);
   xoffset_ = static_cast<int>(vinfo.xoffset);
@@ -87,21 +90,6 @@ render::Rect FbdevPresenter::ClampRect(const render::Rect& rect,
   const int x1 = std::clamp(rect.x + rect.w, 0, max_w);
   const int y1 = std::clamp(rect.y + rect.h, 0, max_h);
   return render::Rect{.x = x0, .y = y0, .w = std::max(0, x1 - x0), .h = std::max(0, y1 - y0)};
-}
-
-void FbdevPresenter::BlitRgb565(const render::Surface240& surface,
-                                const render::Rect& rect) {
-  const auto* src_base = surface.Pixels();
-
-  for (int row = 0; row < rect.h; ++row) {
-    const int src_y = rect.y + row;
-    const int dst_y = src_y + yoffset_;
-
-    const auto* src = src_base + src_y * surface.Width() + rect.x;
-    auto* dst = map_ + (dst_y * line_length_) + ((rect.x + xoffset_) * bytes_per_pixel_);
-
-    std::memcpy(dst, src, static_cast<std::size_t>(rect.w) * sizeof(std::uint16_t));
-  }
 }
 
 void FbdevPresenter::BlitXrgb8888(const render::Surface240& surface,
@@ -180,46 +168,27 @@ void FbdevPresenter::Present(const render::Surface240& surface) {
     return;
   }
 
-  const int target_w = std::min(surface.Width(), xres_);
-  const int target_h = std::min(surface.Height(), yres_);
+  if (bytes_per_pixel_ != 2 && bytes_per_pixel_ != 4) return;
+  const bool force = spi_panel_ && repaint_ && bytes_per_pixel_ == 2;
+  const auto blit = [&](const render::Rect& rect) {
+    if (bytes_per_pixel_ == 2) {
+      auto* origin = map_ + yoffset_ * line_length_ + xoffset_ * bytes_per_pixel_;
+      CopyRgb565Rows(surface, rect, origin, line_length_, spi_panel_ && !force);
+    } else {
+      BlitXrgb8888(surface, rect);
+    }
+  };
 
   const auto& dirty = surface.DirtyRects();
-  if (dirty.empty()) {
-    const auto full = ClampRect(render::Rect{0, 0, target_w, target_h}, target_w, target_h);
-    if (full.w > 0 && full.h > 0) {
-      if (bytes_per_pixel_ == 2) {
-        BlitRgb565(surface, full);
-      } else if (bytes_per_pixel_ == 4) {
-        BlitXrgb8888(surface, full);
-      }
+  if (force || dirty.empty()) {
+    blit({0, 0, xres_, yres_});
+  } else {
+    for (const auto& rect : dirty) {
+      const auto clipped = ClampRect(rect, xres_, yres_);
+      if (clipped.w > 0 && clipped.h > 0) blit(clipped);
     }
-    return;
   }
-
-  for (const auto& rect : dirty) {
-    const auto clipped = ClampRect(rect, target_w, target_h);
-    if (clipped.w <= 0 || clipped.h <= 0) {
-      continue;
-    }
-
-    if (bytes_per_pixel_ == 2) {
-      BlitRgb565(surface, clipped);
-      continue;
-    }
-
-    if (bytes_per_pixel_ == 4) {
-      BlitXrgb8888(surface, clipped);
-      continue;
-    }
-
-    if (!warned_unsupported_format_) {
-      warned_unsupported_format_ = true;
-      core::Log(core::LogLevel::Warn,
-                "Skipping present: unsupported framebuffer bytes_per_pixel=" +
-                    std::to_string(bytes_per_pixel_));
-    }
-    return;
-  }
+  repaint_ = false;
 }
 
 void FbdevPresenter::Shutdown() {

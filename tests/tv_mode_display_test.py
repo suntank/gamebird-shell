@@ -36,6 +36,7 @@ class DisplayTransitions(unittest.TestCase):
             "value = p.read_text().strip()\n"
             "if p.with_name('reject').exists(): value = 'connected'\n"
             "else: value = {'off': 'disconnected', 'detect': 'connected'}.get(value, value)\n"
+            "if p.read_text().strip() != value: p.write_text(value + '\\n')\n"
             "print(value)\n"
         )
         reader.chmod(0o755)
@@ -57,7 +58,7 @@ class DisplayTransitions(unittest.TestCase):
         return status
 
     def run_functions(self, commands):
-        script = DEFINITIONS[0] + '\ndrm_class=$1\n' + commands
+        script = DEFINITIONS[0] + '\ndrm_class=$1\nspi_device=$2/devices/spi0.0\n' + commands
         return subprocess.run(
             ["/bin/sh", "-c", script, "tv-display-test", str(self.drm), str(self.root)],
             env=self.environment, capture_output=True, text=True, timeout=5,
@@ -66,7 +67,7 @@ class DisplayTransitions(unittest.TestCase):
     def test_tv_then_handheld_without_repeated_writes(self):
         result = self.run_functions("set_panel_display tv\n")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.panel.read_text(), "off\n")
+        self.assertEqual(self.panel.read_text(), "disconnected\n")
         for untouched in (self.hdmi, self.decoy):
             self.assertEqual(untouched.read_text(), "connected\n")
         modified = self.panel.stat().st_mtime_ns
@@ -75,7 +76,7 @@ class DisplayTransitions(unittest.TestCase):
         self.assertEqual(self.panel.stat().st_mtime_ns, modified)
         result = self.run_functions("set_panel_display handheld\n")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.panel.read_text(), "detect\n")
+        self.assertEqual(self.panel.read_text(), "connected\n")
         modified = self.panel.stat().st_mtime_ns
         result = self.run_functions("set_panel_display handheld\n")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -95,7 +96,7 @@ class DisplayTransitions(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("keeping handheld mode", result.stderr)
-        self.assertEqual(self.panel.read_text(), "detect\n")
+        self.assertEqual(self.panel.read_text(), "connected\n")
         self.assertFalse((self.root / "mode").exists())
 
     def test_existing_handheld_is_not_reprobed(self):
@@ -103,6 +104,46 @@ class DisplayTransitions(unittest.TestCase):
         result = self.run_functions("set_panel_display handheld\n")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.panel.stat().st_mtime_ns, modified)
+
+    def test_direct_device_and_profile_refresh(self):
+        (self.root / "devices/spi0.0/drm").mkdir()
+        self.hdmi.write_text("disconnected\n")
+        self.decoy.write_text("disconnected\n")
+        result = self.run_functions(r'''
+            gpio_driver=$2/gpio
+            state_file=$2/mode
+            active_input_config=$2/active
+            autoconfig_source_dir=$2/src
+            autoconfig_destination_dir=$2/dst
+            mkdir -p "$gpio_driver/$gpio_device" "$2/src/udev"
+            : > "$active_input_config"
+            source_profile="$2/src/udev/Test Pad.cfg"
+            copy="$2/dst/udev/Test Pad.cfg"
+            echo initial > "$source_profile"
+            install() { cp "$source_profile" "$copy"; }
+            set_active_input_config() { : > "$active_input_config"; }
+            readlink() { : > "$drm_class/unexpected-readlink"; return 1; }
+            apply_mode || :
+            [ "$(cat "$copy")" = initial ]
+            echo edited > "$copy"
+            apply_mode || :
+            [ "$(cat "$copy")" = edited ]
+            rm "$copy"
+            apply_mode || :
+            [ "$(cat "$copy")" = initial ]
+            echo changed > "$source_profile"
+            i=0
+            while [ "$i" -lt 28 ]; do apply_mode || :; i=$((i+1)); done
+            [ "$(cat "$copy")" = changed ]
+            echo switched > "$source_profile"
+            echo connected > "$drm_class/card1-HDMI-A-1/status"
+            apply_mode
+            [ -e "$state_file" ] && [ "$(cat "$copy")" = switched ]
+        ''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.panel.read_text(), "disconnected\n")
+        self.assertEqual(self.decoy.read_text(), "disconnected\n")
+        self.assertFalse(list(self.root.rglob("unexpected-readlink")))
 
 
 if __name__ == "__main__":

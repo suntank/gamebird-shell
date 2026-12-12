@@ -10,6 +10,7 @@
 #include <linux/input.h>
 
 #include "platform/platform.h"
+#include "platform/input_watch.h"
 
 namespace gb::platform {
 
@@ -90,6 +91,7 @@ class EvdevInput {
   std::string RetroArchBindingForEvent(const Device& dev,
                                        const input_event& event) const;
 
+  InputWatch watch_;
   std::vector<Device> devices_;
   std::string device_path_;
   std::string requested_path_;
