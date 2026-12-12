@@ -2,6 +2,9 @@
 
 [Pi results and verified launch path](results.md) · [Measured runs](runs.csv)
 
+[Fast Mode with optimized Game Bird services](combined.md) covers the
+Extreme-G comparison, Mario Kart regression check and repeatable commands.
+
 Keep using normal play by default. The experimental core batches GLideN64
 draw calls for **Extreme-G US rev 0** on the Game Bird GLES2 path. It also
 moves some shader work to startup on subsequent boots of the selected game.
