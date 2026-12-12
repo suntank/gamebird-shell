@@ -37,6 +37,9 @@ def rows(batch, seconds=0):
                ("speed_pct", "slowest_second_pct", "vi_ms", "submitted_frames",
                 "submission_ms", "alsa_epipe", "sdl_starved_callbacks")):
             raise ValueError(f"Trace and recorded metrics disagree in {path}")
+        display = ("flip_requests", "atomic_commits", "drm_events", "drm_errors")
+        if any(full[k] != run["metrics"].get(k) for k in display if k in run["metrics"]):
+            raise ValueError(f"Trace and recorded display counts disagree in {path}")
 
         for pos in range(start, start + count, size):
             # Share only the boundary VI. The left endpoint is excluded by summarize.
@@ -48,6 +51,7 @@ def rows(batch, seconds=0):
                        speed_pct=m["speed_pct"], slowest_second_pct=m["slowest_second_pct"],
                        p95_vi_ms=m["vi_ms"]["p95"], submissions=m["submitted_frames"],
                        p95_submit_ms=m["submission_ms"] and m["submission_ms"]["p95"],
+                       **{key: m[key] for key in display},
                        alsa_epipe=m["alsa_epipe"],
                        sdl_starved=m["sdl_starved_callbacks"])
 

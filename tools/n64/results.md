@@ -1,10 +1,78 @@
 # Game Bird N64 test report
 
-**Extreme-G now runs near real time in the opening track sequence.** The
-slow five-second section had zero measured underruns on both Fast passes.
-One or two remained in the full 30 seconds. Keep stock as the default.
+**Super Smash Bros. reached about 91% speed with the new SPI presenter.**
+The earlier Extreme-G Fast core remains available separately. Neither passed
+a full clean-audio run. Keep stock as the default.
 No accessible local GoldenEye cartridge was found. Mario Kart 64 came from
 local storage outside the live catalog. No game was downloaded.
+
+## Super Smash Bros. on the Zero 2 W
+
+[Launch and undo](README.md#smash-on-the-built-in-panel) · [Benchmark commands](README.md#smash-verification) · [Measured runs](presentation.csv)
+
+I screened two new local games using blank saves and no input. In VI
+(300, 2400] the PAL Master Quest opening ran at 98.74% with 10 ALSA errors.
+The US Smash opening ran at 55.43% with 301. I selected Smash and repeated
+its first 900 intervals after VI 300, where the emulator submits a new frame
+on each VI. The paired order was stock, SPI, SPI, stock. All four used the
+installed core, stock audio, vsync, 320×240 internal rendering and the same
+4:3 fit on the 240×240 SPI panel. No shader cache, frameskip or clock change.
+
+| Opening sequence | VI speed | Worst second | Frame gap p95 | Submitted | DRM events | ALSA errors |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 15 s stock, two boots | 49.30–51.44% | 40.56–41.90% | 40.17–41.77 ms | 900 | 900 | 156–164 |
+| 15 s SPI, two boots | 90.77–91.05% | 73.43–73.56% | 21.05–21.44 ms | 900 | 900 | 15–18 |
+| 35 s stock survey | 55.43% | 40.65% | 41.29 ms | 1,790 | unmeasured | 301 |
+| 35 s SPI check | 90.60% | 57.80% | 29.31 ms | 1,790 | 1,790 | 37 |
+
+The 35 s SPI run still had a 520 ms VI gap. All four short runs processed
+900 DRM events. Both Fast runs made 900 successful atomic commits each.
+These counts show the workload passing through KMS. They cannot verify
+what a viewer sees at the panel. Independent untimed boots matched **900/900**
+pre-swap checksums and VI indices. Replaying only the actual damage rectangles
+also reproduced every pixel in all 900 full GBM buffers.
+
+### What helped
+
+* Disabling vsync yielded 97.58% with just 361 accepted flip requests for
+  900 submissions. I rejected that result. The previous Fast core alone
+  reached 52.54%. Profiling attributed 60.37% of wall time to the frontend
+  video callback, including only 0.42% inside EGL swap. GLideN64 display
+  lists used 23.58%. That pointed to presentation.
+* The [presenter](spi.c) compares consecutive full GBM buffers on one worker.
+  It sends the smallest enclosing rectangle of changed pixels to the SPI
+  primary plane via `FB_DAMAGE_CLIPS`. A new job waits for the prior one.
+  Identical images still request a flip. Any change in the borders, such
+  as a battery overlay, is included. A mapping or atomic failure disables
+  the optimization and attempts a normal full flip.
+* I discarded the combination of the Extreme-G core and SPI presenter.
+  Its pre-swap checksums differed from stock on 767 frames starting at VI
+  434. One of those timed boots also paused for 3.62 s near VI 519. The
+  cause of the pause is unknown. It did not repeat in either selected
+  15 s run. The CSV keeps these rejected runs as `smash-init` and
+  `smash-final`. The selected pairs are `smash-display`.
+
+The tested SPI library has SHA-256
+`55094b9e5edfab3816c12fe5a622f3bc3983a19f2cf06463f3e8e2c86c6f1c6b`.
+The [CSV](presentation.csv) includes ROM and emulator hashes. Each speed
+uses the cartridge region's VI rate, 60 Hz for Smash and 50 Hz for Master
+Quest. The two windows contain different amounts of game time for each
+region. The test covers the opening sequence only. Physical controls,
+listening and live matches remain unverified.
+
+### Regression and save checks
+
+Without the SPI presenter, Mario Kart 64 on the installed core returned
+92.15%, a 52.01 ms p95 submission gap and four ALSA errors. Extreme-G on
+the unchanged Fast core returned 99.86%, 49.81 ms and two errors on a
+cold boot. Both were consistent with their earlier runs. These are
+`kart-spi` and `extreme-spi` in the CSV. Neither used atomic commits.
+
+On Smash, linuxraw recognized GameBird Controls on port 1. RetroArch wrote
+296,960 bytes of scratch SRAM and successfully loaded its 967,013-byte
+automatic state on a second boot. The ARM launcher passed a separate
+synthetic-catalog test for game selection, fallback, SRAM, Continue and
+separation of stock and SPI saves on the Pi. No personal save was used.
 
 ## Extreme-G on the Zero 2 W
 

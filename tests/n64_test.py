@@ -39,19 +39,24 @@ with tempfile.TemporaryDirectory(prefix="N64 test ") as temp:
     emulator.write_text('''#!/usr/bin/env python3
 import os, sys, re
 from pathlib import Path
+assert os.environ.get("LD_PRELOAD", "") == os.environ["EXPECT_SPI"]
 cfg = sys.argv[sys.argv.index("--appendconfig")+1].split("|")
 assert sys.argv.count("--appendconfig") == 1
 expected = ["retroarch-n64.cfg", "retroarch-input.cfg"]
 if os.environ["FAST"] == "1":
     assert sys.argv[sys.argv.index("-L")+1] == os.environ["EXPECTED_CORE"]
-    keys = Path(os.environ["GAMEBIRD_N64_SHADER_KEYS"])
-    assert keys.parent.is_dir() and keys.name == "combiner.keys"
-    keys.write_text("scratch")
+    if os.environ["EXPECT_SPI"]:
+        assert "GAMEBIRD_N64_SHADER_KEYS" not in os.environ
+    else:
+        keys = Path(os.environ["GAMEBIRD_N64_SHADER_KEYS"])
+        assert keys.parent.is_dir() and keys.name == "combiner.keys"
+        keys.write_text("scratch")
 assert [Path(x).name for x in cfg[:-1]] == expected, cfg
 session = Path(cfg[-1]).read_text()
 if os.environ["FAST"] == "1":
     sram = Path(re.search('savefile_directory = "(.*)"', session)[1])
-    assert sram == keys.parent / "sram" and sram.is_dir()
+    assert sram.name == "sram" and sram.is_dir()
+    if not os.environ["EXPECT_SPI"]: assert sram.parent == keys.parent
     if os.environ["RESUME"] == "1": assert (sram / "mock.srm").read_text() == "test"
     (sram / "mock.srm").write_text("test")
 else:
@@ -70,9 +75,12 @@ state.write_text("scratch")
     con.commit()
 
     sibling = fast
-    def check(*flags, fast=False, selected="", patched=""):
+    def check(*flags, fast=False, selected="", patched="", spi="", use_spi=False):
         env = dict(os.environ, GAMEBIRD_N64_FAST_ROM=selected, GAMEBIRD_N64_FAST_CORE=str(patched),
-                   EXPECTED_CORE=str(patched or sibling), FAST=str(int(fast)), RESUME=str(int("--resume" in flags)))
+                   GAMEBIRD_N64_SPI=str(spi), EXPECT_SPI=str(spi) if use_spi else "",
+                   EXPECTED_CORE=str(core if use_spi else patched or sibling),
+                   FAST=str(int(fast)), RESUME=str(int("--resume" in flags)))
+        env.pop("LD_PRELOAD", None)
         subprocess.run([helper, "--db", db, "--game-id", "1", *flags], env=env, check=True)
 
     check("--n64-fast")  # missing profile
@@ -92,6 +100,25 @@ state.write_text("scratch")
     check("--n64-fast", fast=True, patched=patched)
     check("--resume", selected=str(rom), fast=True, patched=patched)
     assert len(list((root / "continue").glob("*/current.auto"))) == 3
+    with tempfile.TemporaryDirectory() as tmp:
+        library = Path(tmp) / "test.so"
+        subprocess.run(["cc", "-shared", "-fPIC", "-x", "c", "-", "-o", library],
+                       input=b"int test_library;\n", check=True)
+        check("--n64-fast", spi=library)  # different cartridge
+        header[16:24] = bytes.fromhex("916b8b5b780b85a4")
+        header[62:64] = b"E\0"
+        rom.write_bytes(header)
+        check(spi=library)
+        count = len(list((root / "continue").glob("*/current.auto")))
+        check("--n64-fast")  # never fall through to the mismatched Extreme-G core
+        check("--n64-fast", fast=True, spi=library, use_spi=True)
+        assert len(list((root / "continue").glob("*/current.auto"))) == count + 1
+        check("--resume", selected=str(rom), fast=True, spi=library, use_spi=True)
+        check("--resume", spi=library)
+        check("--n64-fast", spi=root / "missing.so")
+        header[63] = 1
+        rom.write_bytes(header)
+        check("--n64-fast", spi=library)
     con.execute("INSERT INTO launch_overrides VALUES (?,?,?,?,?,?)",
                 ("game", str(rom), str(other), 0, 0, 0))
     con.commit()
@@ -164,6 +191,22 @@ m = bench.summarize(events, 1, 50, 50, True, False)
 assert m["speed_pct"] == m["slowest_second_pct"] == 100
 assert m["vi_ms"]["p95"] == 20 and m["submission_ms"]["p95"] == 40
 assert m["alsa_epipe"] == m["sdl_starved_callbacks"] == 1
+assert m["flip_requests"] is None and m["drm_events"] is None
+flips = events[:-1] + ["K 999999991", "k 999999992", "Q 999999993", "H 999999994",
+                       "K 999999995", "! 999999996", events[-1]]
+display = bench.summarize(flips, 1, 50, 50, False, False)
+assert display["submitted_frames"] == 25
+assert display["flip_requests"] == display["atomic_commits"] == display["drm_events"] == 1
+assert display["drm_errors"] == 1
+enabled = "Game Bird SPI damage enabled"
+complete = dict(display, flip_requests=25, atomic_commits=25, drm_events=24, drm_errors=0)
+bench.verify_spi(complete, enabled)
+for fields in [dict(flip_requests=10), dict(atomic_commits=None), dict(drm_events=2), dict(drm_errors=1)]:
+    try:
+        bench.verify_spi(dict(complete, **fields), enabled)
+        raise AssertionError("accepted incomplete KMS presentation")
+    except ValueError:
+        pass
 assert bench.summarize(events, 6, 45, 50, False, False)["alsa_epipe"] is None
 static = [line for line in events if line.startswith("V ")]
 assert bench.summarize(static, 1, 50, 50, False, False, allow_static=True)["submission_ms"] is None

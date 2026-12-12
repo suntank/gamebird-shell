@@ -5,18 +5,19 @@
 Keep using normal play by default. The experimental core batches GLideN64
 draw calls for **Extreme-G US rev 0** on the Game Bird GLES2 path. It also
 moves some shader work to startup on subsequent boots of the selected game.
-Some audio underruns remain. Select **only Extreme-G** when trying this
-build. Leave Mario Kart on the installed core. The standalone candidate is
-benchmark-only.
+For **Super Smash Bros. US rev 0** use the [SPI presenter](#smash-on-the-built-in-panel)
+with the installed core. Some audio underruns remain. Leave Mario Kart on
+the normal launch path. The standalone candidate is benchmark-only.
 
 ## Use or undo
 
-Build the branch's launcher (`cmake -S . -B build && cmake --build build -j2`)
-and a separate release core as below. No install step is required. From the
+Build the branch's launcher (`cmake -S . -B build && cmake --build build -j2`).
+For Extreme-G, build a separate release core as below. No install step is required. From the
 Game Bird project directory on a console with the display free, set `ID` to the
 game's numeric catalog ID and check the effective core first.
 
 ```bash
+unset GAMEBIRD_N64_SPI
 export GAMEBIRD_N64_FAST_CORE="$work/release/mupen64plus_libretro.so"
 ./build/gblaunch --db ./data/catalog.db --game-id "$ID" --n64-fast --show-effective --dry-run
 ./build/gblaunch --db ./data/catalog.db --game-id "$ID" --n64-fast --fresh
@@ -30,13 +31,39 @@ An unavailable file, unsupported template or explicit core override keeps the
 normal launch. A load failure after exec returns to the menu without retrying.
 Use trusted, matching ARM builds. The file check cannot verify ABI compatibility.
 
-Omit `--n64-fast` and `unset GAMEBIRD_N64_FAST_ROM GAMEBIRD_N64_FAST_CORE`
+Omit `--n64-fast` and `unset GAMEBIRD_N64_FAST_ROM GAMEBIRD_N64_FAST_CORE GAMEBIRD_N64_SPI`
 before starting the next session to revert. No catalog setting changes.
 The experimental core starts with independent SRAM, manual slots, Continue and
 `combiner.keys` in the existing per-game/core Continue tree. Changing the core
 file identity also changes that directory. No automatic save migration.
 For isolated checks use the runner below, since a normal play session updates
 last-played and can write saves for whichever core was selected.
+
+### Smash on the built-in panel
+
+Use the original installed core, the branch's current `gblaunch` and the local
+big-endian US rev 0 .z64. Build the library on the Pi with the existing
+GBM and libdrm development files. Use a private work path without spaces or
+colons. Set `ID` to the catalog ID for Smash.
+
+```bash
+work=$(mktemp -d)
+cc -shared -fPIC -O3 -Wall -Wextra -Werror -I/usr/include/libdrm \
+   tools/n64/spi.c -o "$work/spi.so" -ldl -lgbm -ldrm -pthread
+export GAMEBIRD_N64_SPI="$work/spi.so"
+./build/gblaunch --db ./data/catalog.db --game-id "$ID" --n64-fast --show-effective --dry-run
+./build/gblaunch --db ./data/catalog.db --game-id "$ID" --n64-fast --fresh
+```
+
+Only the Fast launch of the matching header gets the library in the emulator
+process. Leave `LD_PRELOAD` unset. An existing preload, a missing library or a
+different cartridge bypasses this option. The presenter requires a 240×240
+XRGB8888 GBM surface, the SPI panel driver and an atomic primary plane with
+`FB_DAMAGE_CLIPS`. Unsupported paths keep regular page flips. Smash Fast
+uses its own SRAM and Continue directory even though the core stays the
+same. It never uses the Extreme-G shader cache. To revert, omit the flag
+and unset `GAMEBIRD_N64_SPI` and `GAMEBIRD_N64_FAST_ROM`. No boot, SPI clock
+or driver changes are required.
 
 ## Prepare separate ARM builds
 
@@ -230,3 +257,47 @@ done
 The timers aggregate calls per display list, including time in nested calls.
 Their percentages overlap. Use them to locate expensive operations and verify
 call counts. Take speed and audio numbers from uninstrumented cores.
+
+## Smash verification
+
+Run the same isolated harness as above with the US rev 0 Smash image in
+`SMASH`, the PAL Master Quest image in `QUEST` and the library in
+`$work/spi.so`. Only the earlier comparison and profiling steps require the
+Extreme-G release core in `fast` and source archive in `lr`. Use
+unique output directories. All timed passes use no input and start from
+blank saves. The survey covers 2,100 VI intervals from VI 300. The paired
+comparison focuses on the first 900 of those intervals.
+
+```bash
+run64() { bash tools/n64/pi-run.sh "$@"; }
+survey=(--start 300 --count 2100 --repeats 1 --timeout 210)
+run64 "$SMASH" "$work/smash-scan" "${survey[@]}" --modes baseline
+run64 "$QUEST" "$work/quest-scan" "${survey[@]}" --modes baseline
+scene=(--start 300 --count 900 --timeout 150)
+run64 "$SMASH" "$work/smash-sync" "${scene[@]}" --repeats 1 --modes baseline vsync-off
+run64 "$SMASH" "$work/smash-previous" "${scene[@]}" --repeats 1 --modes fast --fast-core "$fast"
+DRAW_PROFILE=1 bash tools/n64/profile-lr.sh "$lr" "$work/detail" profile
+run64 "$SMASH" "$work/smash-profile" "${scene[@]}" --repeats 1 --modes baseline \
+    --profile --lr "$work/detail/mupen64plus_libretro.so"
+python3 tools/n64/draw_profile.py "$work/smash-profile/1-baseline"
+spi=(--spi "$work/spi.so")
+run64 "$SMASH" "$work/smash-display" "${scene[@]}" "${spi[@]}" --modes baseline fast --repeats 2
+python3 tools/n64/compare.py "$work/smash-display" --seconds 5
+run64 "$SMASH" "$work/smash-native" "${scene[@]}" "${spi[@]}" --check-video
+run64 "$SMASH" "$work/smash-long" "${survey[@]}" "${spi[@]}" --modes fast
+run64 "$SMASH" "$work/smash-save" "${spi[@]}" --save-check fast --timeout 90
+run64 "$KART" "$work/kart-spi" --start 1000 --count 600 --modes baseline --repeats 1
+run64 "$EXTREME" "$work/extreme-spi" --start 2100 --count 1800 --modes fast --fast-core "$fast" --repeats 1
+```
+
+The runner checks the exact ROM hash and preloads the presenter only for
+Fast. Stock always uses the installed display path. The probe traces nonempty
+core callbacks, accepted frontend flip requests, successful atomic commits
+and DRM event handling separately. There can be one in-flight frame across
+the window boundary. These counters do not measure physical LCD scanout.
+
+In untimed `--check-video` mode the probe additionally rebuilds a 240×240
+image using only the changed pixels inside each requested damage rectangle.
+It compares the reconstructed image against each full GBM buffer and waits
+for the worker before ending the VI. A mismatch, missing commit, invalid
+rectangle or fallback fails verification.

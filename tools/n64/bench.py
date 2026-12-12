@@ -14,6 +14,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 RA = Path.home() / ".config/retroarch"
 PIN = "81616bec8a0ca8c6edb7a6607d3bdef58bcfaa6119c06e0765a7960f32bc0d4f"
+SMASH = "15592e79d3c5295cef4371d4992f0bd25bec2102fc29644c93e682f7ea99ef3d"
 
 
 def digest(path):
@@ -82,6 +83,10 @@ def summarize(lines, start, count, hz, standalone, host, *, allow_static=False):
                 shader_build_pct=time_share(window, "C", "c", seconds),
                 video_callback_pct=time_share(window, "F", "R", seconds),
                 egl_swap_pct=time_share(window, "B", "E", seconds),
+                flip_requests=kinds.count("k") if "K" in kinds else None,
+                drm_events=kinds.count("H") if "H" in kinds else None,
+                atomic_commits=kinds.count("Q") if "Q" in kinds else None,
+                drm_errors=kinds.count("!") if "K" in kinds else None,
                 alsa_writes=kinds.count("A"),
                 sdl_sync_pauses=kinds.count("P") if standalone and "M" in kinds else None,
                 alsa_epipe=kinds.count("X") if not host and "A" in kinds else None,
@@ -158,7 +163,9 @@ def check_saves(args):
         env = dict(os.environ, HOME=tmp, XDG_CONFIG_HOME=tmp, XDG_DATA_HOME=tmp,
                    XDG_CACHE_HOME=tmp, XDG_STATE_HOME=tmp, TMPDIR=tmp)
         env.pop("GAMEBIRD_N64_SHADER_KEYS", None)
-        if args.save_check == "fast":
+        if args.spi:
+            env["LD_PRELOAD"] = str(args.spi)
+        elif args.save_check == "fast":
             env["GAMEBIRD_N64_SHADER_KEYS"] = str(work / "scratch.keys")
         for which in ("save", "load"):
             cmd, _ = retroarch(args, work, rom, args.save_check, save_check=which)
@@ -191,6 +198,16 @@ def frame_checksums(log, start, count):
     return frames
 
 
+def verify_spi(metrics, log):
+    # A real flip can complete one VI beyond the measured boundary.
+    n = metrics["submitted_frames"]
+    if ("Game Bird SPI damage enabled" not in log or "Game Bird SPI disabled" in log
+            or metrics["drm_errors"] != 0 or metrics["flip_requests"] != n
+            or any(not metrics[k] or abs(metrics[k] - n) > 1
+                   for k in ("atomic_commits", "drm_events"))):
+        raise ValueError("Incomplete SPI presentation or fallback to full flips")
+
+
 def run(args, mode, info, out, probe):
     is_m64 = mode == "standalone"
     with tempfile.TemporaryDirectory(prefix="gb64-") as tmp:
@@ -208,7 +225,9 @@ def run(args, mode, info, out, probe):
                    SDL_AUDIODRIVER="dummy" if args.host else "alsa",
                    AUDIODEV="hw:0,0", GB_END_VI=str(args.start + args.count))
         env.pop("GAMEBIRD_N64_SHADER_KEYS", None)
-        if mode == "fast" or (args.prewarm and not is_m64):
+        env.pop("GB_VERIFY_CLIPS", None)
+        keys = None
+        if (mode == "fast" and not args.spi) or (args.prewarm and not is_m64):
             keys = args.out / (info["sha256"] + ".keys")
             env["GAMEBIRD_N64_SHADER_KEYS"] = str(keys)
         if not args.host:
@@ -217,11 +236,16 @@ def run(args, mode, info, out, probe):
             env["mesa_glthread"] = "true"
         if args.check_video:
             env["GB_START_VI"] = str(args.start)
+        if args.spi and mode == "fast":
+            env["LD_PRELOAD"] += ":" + str(args.spi)
+            files.append(args.spi)
+            if args.check_video:
+                env["GB_VERIFY_CLIPS"] = "1"
         meta = dict(mode=mode, profile=args.profile, host_smoke=args.host, arch=platform.machine(), rom=info,
                     mesa_glthread=env.get("mesa_glthread"),
                     start=args.start, count=args.count, command=cmd,
                     hashes={str(f): digest(f) for f in files + [Path(shutil.which(cmd[0])), probe]})
-        if mode == "fast" or (args.prewarm and not is_m64):
+        if keys:
             meta["preload_keys"] = len(keys.read_text().splitlines()) if keys.exists() else 0
         out.mkdir()
         report = out / "result.json"
@@ -234,13 +258,25 @@ def run(args, mode, info, out, probe):
                            stderr=subprocess.STDOUT, check=True, timeout=args.timeout)
         metrics = summarize(trace.read_text().splitlines(), args.start, args.count,
                             info["hz"], is_m64, args.host)
-        if mode == "fast" and not keys.is_file():
+        if mode == "fast" and keys and not keys.is_file():
             raise ValueError("Fast core did not record combiner keys")
+        if args.spi and mode == "fast":
+            verify_spi(metrics, (out / "emulator.log").read_text(errors="replace"))
+            meta["spi"] = str(args.spi)
         if args.check_video:
             frames = frame_checksums(out / "emulator.log", args.start, args.count)
             if len(frames) != metrics["submitted_frames"]:
                 raise ValueError("Expected a checksum for each frame submission")
             meta["video_crc32"] = frames
+            meta["presentation"] = {k: metrics[k] for k in
+                                    ("flip_requests", "atomic_commits", "drm_events", "drm_errors")}
+            if args.spi and mode == "fast":
+                window = trace.read_text().splitlines()
+                indices = [i for i, line in enumerate(window) if line.startswith("V ")]
+                checked = sum(s.startswith("J ") for s in window[indices[args.start-1]:])
+                if checked != len(frames) or metrics["atomic_commits"] != checked:
+                    raise ValueError("Missing damage checks or KMS submissions")
+                meta["reconstructed_frames"] = checked
             report.write_text(json.dumps(meta, indent=2)+"\n")
             print(out, len(frames), "frames checked", flush=True)
             return frames
@@ -273,7 +309,9 @@ def main():
     parser.add_argument("--ra", default="retroarch")
     parser.add_argument("--m64", default="mupen64plus")
     parser.add_argument("--lr", type=Path, default=RA / "cores/mupen64plus_libretro.so")
-    parser.add_argument("--fast-core", type=Path, default=RA / "cores/mupen64plus_gbfast_libretro.so")
+    variant = parser.add_mutually_exclusive_group()
+    variant.add_argument("--fast-core", type=Path, default=RA / "cores/mupen64plus_gbfast_libretro.so")
+    variant.add_argument("--spi", type=Path, help="Fast Smash US rev 0 with the stock core and SPI presenter")
     parser.add_argument("--config", type=Path, default=Path.home() / "gamebird-shell/config")
     parser.add_argument("--input", type=Path, default=Path("/run/gamebird-retroarch-input.cfg"))
     parser.add_argument("--measured", type=Path, default=Path("/tmp/gb64-measured"))
@@ -295,6 +333,14 @@ def main():
         parser.error("positive start, count, repeats and timeout required")
     info = identify(args.rom)
     modes = {args.save_check} if args.save_check else set(args.modes)
+    if args.spi and (args.host or "fast" not in modes or info["sha256"] != SMASH
+                     or not args.spi.is_file() or args.spi.suffix != ".so"
+                     or any(c.isspace() or c == ":" for c in str(args.spi))):
+        parser.error("--spi requires Fast mode on the Pi with the tested Smash US image and a single .so path")
+    if args.spi:
+        if digest(args.lr) != PIN:
+            parser.error("--spi requires the pinned Game Bird core")
+        args.fast_core = args.lr
     if "fast" in modes and not args.fast_core.is_file():
         parser.error("supply --fast-core from the patched Game Bird build")
     if args.profile and (args.save_check or modes & {"fast", "standalone"}):
@@ -310,6 +356,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="gb64-probe-") as tmp:
         probe = Path(tmp) / "probe.so"
         flags = ["-DGB_CHECK_VIDEO", "-lGLESv2", "-lz"] if args.check_video else []
+        if args.spi and args.check_video:
+            flags.append("-DGB_CHECK_DAMAGE")
         subprocess.run(["cc", "-shared", "-O2", "-fPIC", "-Wall", "-Wextra",
                         HERE / "probe.c", "-ldl", *flags, "-o", probe], check=True)
         for r in range(args.repeats):
