@@ -174,6 +174,23 @@ def check_saves(args):
                 raise ValueError("Could not verify scratch state reload")
 
 
+def frame_checksums(log, start, count):
+    """Read the pre-swap RGBA checksums in submission order, including the VI."""
+    lines = log.read_text(errors="replace").splitlines()
+    frames = [(int(v), digest) for _, v, digest in
+              (line.split() for line in lines if line.startswith("GB_PIXEL "))]
+    if not frames or len({digest for _, digest in frames}) < 2:
+        raise ValueError("No changing frames to verify")
+    previous = start
+    for vi, digest in frames:
+        if not previous < vi <= start + count:
+            raise ValueError("Frame outside requested VI window or out of order")
+        if len(digest) != 8 or any(c not in "0123456789abcdef" for c in digest):
+            raise ValueError("Invalid frame checksum")
+        previous = vi
+    return frames
+
+
 def run(args, mode, info, out, probe):
     is_m64 = mode == "standalone"
     with tempfile.TemporaryDirectory(prefix="gb64-") as tmp:
@@ -198,6 +215,8 @@ def run(args, mode, info, out, probe):
             env["SDL_VIDEODRIVER"] = "kmsdrm"
         if mode == "glthread":
             env["mesa_glthread"] = "true"
+        if args.check_video:
+            env["GB_START_VI"] = str(args.start)
         meta = dict(mode=mode, profile=args.profile, host_smoke=args.host, arch=platform.machine(), rom=info,
                     mesa_glthread=env.get("mesa_glthread"),
                     start=args.start, count=args.count, command=cmd,
@@ -213,10 +232,19 @@ def run(args, mode, info, out, probe):
             env["GB_TRACE_FD"] = str(fd)
             subprocess.run(cmd, cwd=tmp, env=env, pass_fds=(fd,), stdout=log,
                            stderr=subprocess.STDOUT, check=True, timeout=args.timeout)
-        meta["metrics"] = summarize(trace.read_text().splitlines(), args.start, args.count,
-                                    info["hz"], is_m64, args.host)
+        metrics = summarize(trace.read_text().splitlines(), args.start, args.count,
+                            info["hz"], is_m64, args.host)
         if mode == "fast" and not keys.is_file():
             raise ValueError("Fast core did not record combiner keys")
+        if args.check_video:
+            frames = frame_checksums(out / "emulator.log", args.start, args.count)
+            if len(frames) != metrics["submitted_frames"]:
+                raise ValueError("Expected a checksum for each frame submission")
+            meta["video_crc32"] = frames
+            report.write_text(json.dumps(meta, indent=2)+"\n")
+            print(out, len(frames), "frames checked", flush=True)
+            return frames
+        meta["metrics"] = metrics
         if args.profile and not is_m64 and meta["metrics"]["display_list_pct"] is None:
             raise ValueError("No display list probes in profiled core")
         report.write_text(json.dumps(meta, indent=2)+"\n")
@@ -229,6 +257,8 @@ def main():
     parser.add_argument("out", type=Path, help="new directory for results")
     parser.add_argument("--save-check", choices=["baseline", "fast"],
                         help="save and reload SRAM and auto state with one core in scratch storage")
+    parser.add_argument("--check-video", action="store_true",
+                        help="compare stock and Fast 240x240 pre-swap frames separately from timing")
     parser.add_argument("--host", action="store_true", help="smoke only, no real audio or panel")
     parser.add_argument("--start", type=int, default=3600, help="first cold-boot VI, one-based")
     parser.add_argument("--count", type=int, default=1800, help="number of VI intervals")
@@ -250,6 +280,11 @@ def main():
     parser.add_argument("--plugins", type=Path, default=Path("/usr/lib/arm-linux-gnueabihf/mupen64plus"))
     parser.add_argument("--data", type=Path, default=Path("/usr/share/games/mupen64plus"))
     args = parser.parse_args()
+    if args.check_video:
+        if args.host or args.save_check or args.profile:
+            parser.error("--check-video requires separate Pi boots of stock and Fast")
+        args.modes = ["baseline", "fast"]
+        args.repeats = 1
     for name, value in vars(args).items():
         if isinstance(value, Path):
             setattr(args, name, value.resolve())
@@ -274,12 +309,20 @@ def main():
         return
     with tempfile.TemporaryDirectory(prefix="gb64-probe-") as tmp:
         probe = Path(tmp) / "probe.so"
+        flags = ["-DGB_CHECK_VIDEO", "-lGLESv2", "-lz"] if args.check_video else []
         subprocess.run(["cc", "-shared", "-O2", "-fPIC", "-Wall", "-Wextra",
-                        HERE / "probe.c", "-ldl", "-o", probe], check=True)
+                        HERE / "probe.c", "-ldl", *flags, "-o", probe], check=True)
         for r in range(args.repeats):
             shift = r % len(args.modes)
             for mode in args.modes[shift:] + args.modes[:shift]:
-                run(args, mode, info, args.out / f"{r+1}-{mode}", probe)
+                frames = run(args, mode, info, args.out / f"{r+1}-{mode}", probe)
+                if args.check_video:
+                    if mode == "baseline":
+                        reference = frames
+                    elif frames != reference:
+                        raise ValueError("Pre-swap frame checksums or VI sequence differ")
+                    else:
+                        print("All frame checksums and VI indices match")
 
 
 if __name__ == "__main__":

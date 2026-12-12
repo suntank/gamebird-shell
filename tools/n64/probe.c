@@ -11,8 +11,29 @@ static void (*run_core)(void);
 static void (*set_video)(video_fn);
 static video_fn video;
 
+#ifdef GB_CHECK_VIDEO
+#include <GLES2/gl2.h>
+#include <zlib.h>
+static unsigned vi;
+
+// Separate verification boots only. Read back the 240x240 KMS back buffer
+// before swap. Synchronous readback perturbs timing, so never score this run.
+static void check_video(void)
+{
+    static unsigned char rgba[240 * 240 * 4];
+    if (vi <= strtoul(getenv("GB_START_VI"), NULL, 10)) return;
+    glGetError(); // clear a pre-existing error before checking this read
+    glReadPixels(0, 0, 240, 240, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    if (glGetError() != GL_NO_ERROR) _exit(86);
+    fprintf(stderr, "GB_PIXEL %u %08lx\n", vi, (unsigned long)crc32(0, rgba, sizeof rgba));
+}
+#endif
+
 static void run(void)
 {
+#ifdef GB_CHECK_VIDEO
+    ++vi;
+#endif
     run_core();
     // Pinned lr-mupen64plus yields from new_vi(), including duplicate VIs.
     gb_event('V');
@@ -47,6 +68,9 @@ unsigned eglSwapBuffers(void *display, void *surface)
 {
     static unsigned (*swap)(void *, void *);
     if (!swap) swap = lookup(RTLD_NEXT, "eglSwapBuffers");
+#ifdef GB_CHECK_VIDEO
+    check_video();
+#endif
     gb_event('B');
     unsigned result = swap(display, surface);
     gb_event('E');

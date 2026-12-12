@@ -1,4 +1,6 @@
 """N64 launch and timing regressions using a scratch catalog and synthetic traces."""
+from contextlib import redirect_stdout
+import io
 import json
 import os
 from pathlib import Path
@@ -11,6 +13,7 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools/n64"))
 import bench
 import compare
+import draw_profile
 
 helper = Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory(prefix="N64 test ") as temp:
@@ -115,6 +118,38 @@ state.write_text("scratch")
     assert str(options) not in guard
     cmd, _ = bench.retroarch(args, work, rom, "fast")
     assert cmd[-2] == fast and "vsync-off.cfg" not in cmd[cmd.index("--appendconfig")+1]
+
+    log = root / "video.log"
+    log.write_text("startup\nGB_PIXEL 11 12345678\nGB_PIXEL 13 9abcdef0\n")
+    assert bench.frame_checksums(log, 10, 3) == [(11, "12345678"), (13, "9abcdef0")]
+    for content in ("", "GB_PIXEL 11 12345678\nGB_PIXEL 13 12345678\n",
+                    "GB_PIXEL 11 12345678\nGB_PIXEL 13 corrupt\n",
+                    "GB_PIXEL 13 12345678\nGB_PIXEL 11 9abcdef0\n",
+                    "GB_PIXEL 10 12345678\nGB_PIXEL 12 9abcdef0\n"):
+        log.write_text(content)
+        try:
+            bench.frame_checksums(log, 10, 3)
+            raise AssertionError("accepted missing, static or misaligned frame data")
+        except ValueError:
+            pass
+
+    # Count complete display lists only. A missing detail row must fail the run.
+    (root / "result.json").write_text(json.dumps(dict(start=1, count=1)))
+    (root / "events.txt").write_text("D 1\nd 2\nV 5\nD 7\nd 12\nV 15\n")
+    log = root / "emulator.log"
+    detail = "GB_DETAIL 4" + " 3 2" * len(draw_profile.NAMES) + "\n"
+    log.write_text(detail * 2)
+    output = io.StringIO()
+    with redirect_stdout(output):
+        draw_profile.report(root, None, None)
+    assert "1 lists, 50.00% wall, 40.00% thread CPU" in output.getvalue()
+    assert "3.0 calls/list  20.00% wall" in output.getvalue()
+    log.write_text(detail)
+    try:
+        draw_profile.report(root, None, None)
+        raise AssertionError("accepted incomplete draw profile")
+    except ValueError:
+        pass
 
 # 50 emulated VIs/s, 25 submitted frames/s, one audio underrun.
 events = []

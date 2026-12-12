@@ -1,0 +1,50 @@
+--- a/GLideN64/src/OpenGL.h
++++ b/GLideN64/src/OpenGL.h
+@@ -107,0 +108 @@
++	bool batchExtremeG() const;
+--- a/GLideN64/src/OpenGL.cpp
++++ b/GLideN64/src/OpenGL.cpp
+@@ -714,0 +715,15 @@
++// The GLES2 renderer cannot use the depth image barrier that normally
++// requires per-primitive submission. Keep the game's depth settings intact.
++bool OGLRender::batchExtremeG() const
++{
++#if defined(GLES2) && defined(__LIBRETRO__)
++	// Extreme-G (US rev 0). The core byte-swaps each header word on ARM.
++	return HEADER && !memcmp(HEADER + 16, "\xd2\x45\xa2\xfd\x47\x3d\x4a\xa7", 8)
++		&& GBI.getMicrocodeType() == F3DEX && !use_vbo && !isImageTexturesSupported()
++		&& config.frameBufferEmulation.N64DepthCompare && !config.frameBufferEmulation.enable
++		&& !config.generalEmulation.enableHWLighting && (gSP.geometryMode & G_SHADING_SMOOTH);
++#else
++	return false;
++#endif
++}
++
+@@ -762,0 +778,6 @@
++	// Snapshot each triangle after shading and depth adjustments. Later
++	// vertex loads and edits may reuse the same indices before submission.
++	if (batchExtremeG()) {
++		for (u32 i = firstIndex; i < triangles.num; ++i)
++			triangles.vertices[INDEXMAP_SIZE + i] = triangles.vertices[triangles.elements[i]];
++	}
+@@ -1447 +1468,3 @@
+-	if (!use_vbo)
++	if (batchExtremeG())
++		glDrawArrays(GL_TRIANGLES, INDEXMAP_SIZE, triangles.num);
++	else if (!use_vbo)
+--- a/GLideN64/src/gSP.cpp
++++ b/GLideN64/src/gSP.cpp
+@@ -33,0 +34,3 @@
++	if ((RSP.nextCmd == G_MODIFYVTX || RSP.nextCmd == G_VTX) && video().getRender().batchExtremeG())
++		return;
++
+@@ -56 +59,2 @@
+-		if (config.frameBufferEmulation.N64DepthCompare != 0)
++		if (config.frameBufferEmulation.N64DepthCompare != 0 &&
++			(!render.batchExtremeG() || render.getTrianglesCount() + INDEXMAP_SIZE + 3 > VERTBUFF_SIZE))
+@@ -920,0 +925,2 @@
++	if (video().getRender().getTrianglesCount() && video().getRender().batchExtremeG())
++		gSPFlushTriangles();
+@@ -1582,0 +1589,2 @@
++	if (video().getRender().getTrianglesCount() && video().getRender().batchExtremeG())
++		gSPFlushTriangles();

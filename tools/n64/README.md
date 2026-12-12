@@ -2,9 +2,12 @@
 
 [Pi results and verified launch path](results.md) · [Measured runs](runs.csv)
 
-Keep using normal play by default. This experiment moves some GLideN64 shader
-work to startup on subsequent boots of one game. It has **not** passed the
-clean-audio test. The standalone candidate is benchmark-only.
+Keep using normal play by default. The experimental core batches GLideN64
+draw calls for **Extreme-G US rev 0** on the Game Bird GLES2 path. It also
+moves some shader work to startup on subsequent boots of the selected game.
+Some audio underruns remain. Select **only Extreme-G** when trying this
+build. Leave Mario Kart on the installed core. The standalone candidate is
+benchmark-only.
 
 ## Use or undo
 
@@ -65,15 +68,16 @@ fast="$work/release/mupen64plus_libretro.so"
 ```
 
 See [distribution notes](../../docs/third-party/lr-Mupen64Plus.md) for the
-pinned original. These scripts never install a core. The two instrumented
-libretro builds are for profiling only. The release build omits internal
-timers. The standalone builder instruments disposable copies of core and audio,
+pinned original. These scripts never install a core. The `profile`, `prewarm`
+and `batch-profile` builds include timers. Use `shader-only` for the previous
+Fast Mode or `release` for the current one, both without timers.
+The standalone builder instruments disposable copies of core and audio,
 adds the GameBird SDL mapping, and builds UI, input, RSP and graphics separately.
 
 For the tested cross build, set `sdk` to a staging directory with the Pi
 development headers and armhf link libraries. With the same archive above,
 the following produced the measured release SHA-256
-`2b2aaeee6764eed6a922bf4fbd2be60d104557bcc0ea762a7b983fbd1bc74128`.
+`7289c36c90a7d6e77c221659ed2135267f37924ae092550fb35d2630584557d9`.
 
 ```bash
 CFLAGS="-I$sdk" CXXFLAGS="-I$sdk" LDFLAGS="-L$sdk" \
@@ -109,6 +113,8 @@ drops privileges for the benchmark and resumes the menu on exit. It requires
 Each process gets a private ROM copy, HOME, options, save and state paths.
 Only timings, metadata, logs and optional combiner keys survive. The save
 check instead exits gracefully twice with a scratch SRAM file and automatic state.
+If the menu exits or restarts during testing, discard the interrupted batch
+and run again in a fresh directory when the handheld is idle.
 
 ```bash
 run64() { bash tools/n64/pi-run.sh "$@"; }
@@ -181,3 +187,46 @@ metrics against each batch's raw traces. A blank interval means fewer than
 two frame submissions in a block. Missing audio data stays blank. For the
 paired tests `1-fast` starts empty and `2-fast` reuses combiner keys.
 The second round runs Fast first. CSV rows are grouped by round and mode.
+
+## Extreme-G verification
+
+Use the racing demo command above with the current release for a paired run.
+The follow-up used the original two stock traces and a fresh pair of Fast
+boots. These commands reproduce that pair, the independent image check,
+and the Mario Kart regression test. Keep the same display and controllers
+connected for all runs.
+
+```bash
+scene=(--start 2100 --count 1800 --timeout 240)
+bash tools/n64/pi-run.sh "$EXTREME" "$work/extreme-vblank" "${scene[@]}" --modes vsync-off --repeats 1
+bash tools/n64/pi-run.sh "$EXTREME" "$work/extreme-rc" "${scene[@]}" --modes fast --fast-core "$fast" --repeats 2
+python3 tools/n64/compare.py "$work/extreme-rc" --seconds 5
+bash tools/n64/pi-run.sh "$EXTREME" "$work/extreme-pixels" "${scene[@]}" --check-video --fast-core "$fast"
+bash tools/n64/pi-run.sh "$KART" "$work/kart-batch" --start 1000 --count 600 --timeout 160 \
+    --modes baseline fast --fast-core "$fast" --repeats 2
+python3 tools/n64/compare.py "$work/kart-batch"
+bash tools/n64/pi-run.sh "$KART" "$work/kart-scratch" --save-check fast --fast-core "$fast" --timeout 90
+bash tools/n64/pi-run.sh "$EXTREME" "$work/extreme-scratch" --save-check fast --fast-core "$fast" --timeout 90
+```
+
+`--check-video` compares ordered (VI, CRC32) pairs from the 240×240 RGBA
+back buffer immediately before each EGL swap. Run only on the handheld SPI
+display. Readback stalls the GPU, so this mode saves checksums in place of
+performance scores. It cannot check physical scanout or scenes outside the
+selected window.
+
+For nested renderer measurements, build these cores separately with the
+same toolchain as the release. Use a fresh output path each time.
+
+```bash
+for variant in profile batch-profile; do
+    DRAW_PROFILE=1 bash tools/n64/profile-lr.sh "$lr" "$work/draw-$variant" "$variant"
+    bash tools/n64/pi-run.sh "$EXTREME" "$work/trace-$variant" "${scene[@]}" \
+        --modes baseline --repeats 1 --profile --lr "$work/draw-$variant/mupen64plus_libretro.so"
+    python3 tools/n64/draw_profile.py "$work/trace-$variant/1-baseline" --start 3000 --count 300
+done
+```
+
+The timers aggregate calls per display list, including time in nested calls.
+Their percentages overlap. Use them to locate expensive operations and verify
+call counts. Take speed and audio numbers from uninstrumented cores.

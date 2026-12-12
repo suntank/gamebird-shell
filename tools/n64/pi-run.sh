@@ -10,10 +10,15 @@ fi
 sudo -n true
 log=$(mktemp /tmp/gb64-console.XXXXXXXX)
 cleanup() {
-    kill -CONT "$menu" || true
+    local interrupted=0
+    if ! pgrep -u "$(id -u)" -x gbshell | grep -qx "$menu" || ! kill -CONT "$menu"; then
+        echo "Menu changed during benchmark. Discard this batch and repeat when idle." >&2
+        interrupted=1
+    fi
     # A disconnected SSH client can close stdout before the session ends.
     cat "$log" || true
     unlink "$log"
+    if ((interrupted)); then exit 1; fi
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM

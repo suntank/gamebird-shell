@@ -1,11 +1,85 @@
 # Game Bird N64 test report
 
-**Keep stock as the default.** No tested configuration sustained full speed
-with clean audio in the slow scene. No accessible local GoldenEye cartridge
-was found. Banjo-Kazooie reproduced stutter on the handheld. Mario Kart 64
-came from local storage outside the live catalog. No game was downloaded.
+**Extreme-G now runs near real time in the opening track sequence.** The
+slow five-second section had zero measured underruns on both Fast passes.
+One or two remained in the full 30 seconds. Keep stock as the default.
+No accessible local GoldenEye cartridge was found. Mario Kart 64 came from
+local storage outside the live catalog. No game was downloaded.
 
-## Results on the Zero 2 W
+## Extreme-G on the Zero 2 W
+
+[Exact commands](README.md#extreme-g-verification) · [Per-run data](runs.csv) · [Renderer patch](extreme-g.patch)
+
+The two original stock traces and two new Fast boots use the same [US rev 0
+image](#racing-demos), blank saves, no input and matching RetroArch, game
+options and input config hashes. Cold starts with no shader keys. Warm
+reuses 13. Speed measures emulated VI intervals against 60 Hz. Frame gaps
+measure nonempty submissions. Audio counts ALSA `-EPIPE` reports.
+
+| Window and build | Speed | Worst second | Frame gap p95 | Submissions | ALSA errors |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Slow section, stock ×2 | 64.79–65.80% | 50.29–51.64% | 67.62–69.12 ms | 150 | 36 each |
+| Slow section, Fast cold | 99.61% | 97.34% | 49.41 ms | 150 | 0 |
+| Slow section, Fast warm | 100.09% | 97.33% | 49.73 ms | 150 | 0 |
+| Full sequence, stock ×2 | 78.15–79.48% | 47.56–47.66% | 64.60–68.55 ms | 900 | 115–119 |
+| Full sequence, Fast cold | 99.87% | 91.24% | 49.81 ms | 900 | 2 |
+| Full sequence, Fast warm | 99.96% | 91.71% | 49.75 ms | 900 | 1 |
+
+The slow section was identified on stock at VI (3000, 3300] before tuning.
+The full sequence spans (2100, 3900]. Both Fast passes briefly fell behind
+around VI 3315, just beyond the slow section. Cold also logged an error near VI
+2820. Separate verification boots matched **900 of 900** pre-swap RGBA
+checksums and VI indices. The 320×240 internal size, 4:3 fit on 240×240,
+96 ms audio buffer and sync settings stayed fixed. No frameskip was added.
+These results cover the demo. Live racing, listening and physical button
+checks remain open.
+
+### Why it improved
+
+Turning off vsync gave 79.18% with 111 underruns. Neither the GL thread
+request nor shader prewarming resolved the slowdown. In the slow section
+the unmodified renderer spent 73.30% of the profiled wall time processing
+display lists, including 40.50% in indexed draw calls. No shader builds
+appeared there. The game's depth setting forced a draw for every triangle
+even on GLES2 without image load/store.
+
+The patch keeps that setting and submits consecutive triangles in order,
+copying shaded vertices before the game reuses their slots. It flushes
+before state changes or a full buffer. The path requires the US header
+checksum pair, F3DEX, smooth shading and compatible GLES2 options. Only
+the renderer uses the added `-O3 -flto=auto` flags. CPU emulation is unchanged.
+Across the same 150 display lists, GL draws fell from 275,797 to 39,526
+(1,839 to 264 per list, down 86%). Display-list processing fell to 55.60%
+of profiled wall time. An interrupted profiling run was discarded and
+repeated after the handheld returned to the idle menu.
+
+The development passes in `runs.csv` tried adjacent triangles (`batch`),
+preserving vertices across edits (`version`) and loads (`range`), contiguous
+copies (`linear`), and renderer link-time optimization (`lto`). A smaller
+vertex format (`compact`) still had an underrun and was dropped. The final
+release is `extreme,rc`. Profile runs include timer overhead.
+
+### Mario Kart 64 regression
+
+Keep Kart on the installed core. The Extreme-G batching path is disabled
+for Kart. The release still includes the shader cache and renderer compiler
+changes. With the same PAL rev 1 intro (1000, 1600] and 261 submissions each,
+the cold boot was slightly slower and the warm boot improved. This does
+not establish a consistent improvement. The timed order was stock, cold,
+warm, stock. See `kart,batch` in the CSV.
+
+| Build | Speed | Worst second | Frame gap p95 | Max VI gap | ALSA errors |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Stock ×2 | 92.04–92.40% | 47.23–47.85% | 52.00–52.15 ms | 505–509 ms | 4 each |
+| Fast cold | 91.62% | 45.95% | 52.25 ms | 546 ms | 4 |
+| Fast warm | 93.69% | 52.40% | 52.42 ms | 339 ms | 3 |
+
+With the new release, both Extreme-G and Kart recognized GameBird Controls
+on port 1, wrote 296,960-byte scratch SRAM and reloaded their own automatic
+states successfully. The installed core and Extreme-G image retained their
+original hashes. The menu was active after cleanup.
+
+## Earlier shader-only and standalone tests
 
 [Commands](README.md#reproduce-on-the-handheld) · [All measured passes](runs.csv)
 
@@ -53,7 +127,8 @@ signals. A zero device count alone cannot certify clean sound.
 
 [Reproduction commands](README.md#racing-demos) · [Per-run measurements](runs.csv)
 
-Each US game ran for 1,800 VI intervals (30 seconds of game time).
+Here Fast refers to the earlier shader-only build. Each US game ran for
+1,800 VI intervals (30 seconds of game time).
 After locating the sequences with separate screen samples, I disabled
 capture and ran stock, Fast cold, Fast warm, then stock again. All four
 boots started with blank saves and no input. Only the second Fast boot
@@ -92,9 +167,9 @@ Park buoy and ramp sequence. Both stock passes and the warm Fast pass had
 zero measured ALSA errors. Fast cold had one. All four submitted exactly
 600 frames over 1,800 VIs, consistent with 20 game frames per emulated
 second. This is a useful regression check. It provides no evidence of
-rescuing a slow scene. Leave both games on stock.
+rescuing a slow scene. Leave Wave Race on stock.
 
-## What changed
+## Earlier tuning and profiling
 
 * Disabling vsync left 3 and 4 ALSA errors on stock. Raising Banjo's buffer to
   128 ms still left 2, with extra latency. Fast Mode retains the original sync,
