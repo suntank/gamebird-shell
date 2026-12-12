@@ -148,3 +148,36 @@ pass. For a promotion decision repeat longer in-game windows and verify
 physical controls, audio, image, and effects on-device. Averages alone cannot
 establish full speed. Missing probes are unknown. Desktop `--host` runs are
 smoke tests only.
+
+## Racing demos
+
+For the [Extreme-G and Wave Race 64 tests](results.md#racing-demos), use
+the exact NTSC images listed there. Set `EXTREME` and `WAVE` to the raw
+cartridge paths on the Pi. The local Wave Race archive contained a single
+8 MiB .z64. For that archive only, extract to the private work directory
+with `unzip -p "$WAVE_ZIP" '*.z64' > "$work/wave.z64"` and set
+`WAVE="$work/wave.z64"`. Keep saves and the original ZIP outside the test
+directory. These tests need only the installed core and `fast` from above.
+Use a fresh directory for each batch, no input and no screen capture.
+
+```bash
+sha256sum "$EXTREME" "$WAVE"
+for game in extreme wave; do
+    if [ "$game" = extreme ]; then rom="$EXTREME"; start=2100
+    else rom="$WAVE"; start=1800; fi
+    bash tools/n64/pi-run.sh "$rom" "$work/$game-race" --modes baseline fast \
+        --start "$start" --count 1800 --fast-core "$fast" --repeats 2 --timeout 240
+    python3 tools/n64/compare.py "$work/$game-race"
+    python3 tools/n64/compare.py "$work/$game-race" --seconds 5 > "$work/$game-blocks.csv"
+done
+bash tools/n64/pi-run.sh "$EXTREME" "$work/extreme-gl" --modes glthread \
+    --start 2100 --count 1800 --repeats 1 --timeout 240
+```
+
+The last command requests `mesa_glthread=true` in one stock-core process.
+It leaves RetroArch's separate `video_threaded` setting untouched.
+`compare.py` checks the ROM hash, region rate, start, length and recorded
+metrics against each batch's raw traces. A blank interval means fewer than
+two frame submissions in a block. Missing audio data stays blank. For the
+paired tests `1-fast` starts empty and `2-fast` reuses combiner keys.
+The second round runs Fast first. CSV rows are grouped by round and mode.

@@ -39,7 +39,7 @@ and VI, without frame-by-frame visual verification.
 | Banjo-Kazooie | E rev 0, 60 Hz | (900, 1500] | `59875835b9a5128bb0054315a7f929e2071c2001e528d70bf543e1d6680e6eff` |
 | Mario Kart 64 | P rev 1, 50 Hz | (1000, 1600] | `8d9d2a68bbc5e9512200cab281b6d98c1d49e1028c092e3fb821ae4076e1ce6d` |
 
-Speed is 600 emulated vertical interrupts divided by nominal region Hz and
+Speed is the number of emulated vertical interrupts divided by nominal region Hz and
 elapsed monotonic seconds, expressed as a percentage. The pinned core yields
 once per `new_vi()` to `retro_run`. Standalone is probed at the VI event.
 Worst second uses the slowest rolling 60 or 50 VI intervals. Frame pacing
@@ -48,6 +48,51 @@ Game rendering cadence, panel refresh and actual SPI transfers are separate.
 Audio counts ALSA `-EPIPE` returns on wait/write with active writes. Audio-SDL
 also counts starved mixer callbacks and sync pauses. These are separate
 signals. A zero device count alone cannot certify clean sound.
+
+## Racing demos
+
+[Reproduction commands](README.md#racing-demos) · [Per-run measurements](runs.csv)
+
+Each US game ran for 1,800 VI intervals (30 seconds of game time).
+After locating the sequences with separate screen samples, I disabled
+capture and ran stock, Fast cold, Fast warm, then stock again. All four
+boots started with blank saves and no input. Only the second Fast boot
+reused combiner settings. The samples showed the 4:3 frame inside the square
+output. Wave Race adds its own bars during the demo. These are opening
+sequences, so the results do not predict performance on every course.
+
+| Game | Header | VI interval | SHA-256 of local image |
+| --- | --- | --- | --- |
+| Extreme-G | E rev 0 | (2100, 3900] | `9e67bc574e40ef273759d587972655003d5213e625bfa68d3071dc9782d2071c` |
+| Wave Race 64 | E rev 1 | (1800, 3600] | `f35d2423ebcb86eaf86fa935b613c7532b123a7bc50fb74996984c3b02fc3999` |
+
+| Game | Core / pass | Speed | Worst second | Frame gap p95 | Submissions | ALSA errors |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Extreme-G | Stock 1 | 78.15% | 47.56% | 68.55 ms | 900 | 119 |
+| Extreme-G | Fast cold | 79.34% | 48.02% | 65.85 ms | 900 | 116 |
+| Extreme-G | Fast warm | 79.70% | 48.13% | 65.03 ms | 900 | 111 |
+| Extreme-G | Stock 2 | 79.48% | 47.66% | 64.60 ms | 900 | 115 |
+| Extreme-G | Stock + GL thread request | 79.74% | 48.39% | 64.57 ms | 900 | 110 |
+| Wave Race 64 | Stock 1 | 100.19% | 97.07% | 68.99 ms | 600 | 0 |
+| Wave Race 64 | Fast cold | 100.14% | 93.86% | 67.22 ms | 600 | 1 |
+| Wave Race 64 | Fast warm | 100.17% | 97.65% | 66.56 ms | 600 | 0 |
+| Wave Race 64 | Stock 2 | 100.17% | 97.06% | 68.75 ms | 600 | 0 |
+
+**Extreme-G** showed the clearest slowdown in the track fly-through.
+During VI (3000, 3300] stock averaged 64.79% and 65.80%, warm Fast
+averaged 65.80%, and all three recorded 36 ALSA errors each. Preparing
+13 shader settings did little for this sustained slowdown. The second
+stock pass also had slightly better p95 frame spacing than warm Fast.
+Mesa logged the `mesa_glthread=true` override in the separate diagnostic
+pass. A thread sample showed the same two tasks as stock, so an additional
+GL worker was unconfirmed. The small difference from stock is inconclusive.
+
+**Wave Race 64** was already near real time on stock during the Dolphin
+Park buoy and ramp sequence. Both stock passes and the warm Fast pass had
+zero measured ALSA errors. Fast cold had one. All four submitted exactly
+600 frames over 1,800 VIs, consistent with 20 game frames per emulated
+second. This is a useful regression check. It provides no evidence of
+rescuing a slow scene. Leave both games on stock.
 
 ## What changed
 

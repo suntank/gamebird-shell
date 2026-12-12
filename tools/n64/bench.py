@@ -61,7 +61,7 @@ def time_share(events, begin, end, seconds):
     return round(sum(spans) / 1e7 / seconds, 2) if spans else None
 
 
-def summarize(lines, start, count, hz, standalone, host):
+def summarize(lines, start, count, hz, standalone, host, *, allow_static=False):
     events = [(kind, int(t)) for kind, t in (line.split() for line in lines)]
     vis = [t for kind, t in events if kind == "V"]
     if len(vis) != start + count or any(b <= a for a, b in zip(vis, vis[1:])):
@@ -70,7 +70,7 @@ def summarize(lines, start, count, hz, standalone, host):
     window = [(kind, t) for kind, t in events if vis[0] < t <= vis[-1]]
     kinds = [k for k, _ in window]
     frames = [t for k, t in window if k == "F"]
-    if len(frames) < 2:
+    if len(frames) < 2 and not allow_static:
         raise ValueError("No measurable frame submissions")
     seconds = (vis[-1]-vis[0])/1e9
     worst = max((b-a for a, b in zip(vis, vis[hz:])), default=None)
@@ -196,7 +196,10 @@ def run(args, mode, info, out, probe):
             env["GAMEBIRD_N64_SHADER_KEYS"] = str(keys)
         if not args.host:
             env["SDL_VIDEODRIVER"] = "kmsdrm"
+        if mode == "glthread":
+            env["mesa_glthread"] = "true"
         meta = dict(mode=mode, profile=args.profile, host_smoke=args.host, arch=platform.machine(), rom=info,
+                    mesa_glthread=env.get("mesa_glthread"),
                     start=args.start, count=args.count, command=cmd,
                     hashes={str(f): digest(f) for f in files + [Path(shutil.which(cmd[0])), probe]})
         if mode == "fast" or (args.prewarm and not is_m64):
@@ -231,7 +234,8 @@ def main():
     parser.add_argument("--count", type=int, default=1800, help="number of VI intervals")
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--timeout", type=int, default=480)
-    parser.add_argument("--modes", nargs="+", choices=["baseline", "fast", "buffer-128", "vsync-off", "standalone"],
+    parser.add_argument("--modes", nargs="+", choices=["baseline", "fast", "buffer-128", "vsync-off",
+                                                      "glthread", "standalone"],
                         default=["baseline", "fast", "standalone"])
     parser.add_argument("--prewarm", action="store_true",
                         help="share only the patched core's combiner keys across repeated runs")
@@ -259,7 +263,7 @@ def main():
     if "fast" in modes and not args.fast_core.is_file():
         parser.error("supply --fast-core from the patched Game Bird build")
     if args.profile and (args.save_check or modes & {"fast", "standalone"}):
-        parser.error("--profile requires --modes baseline, buffer-128 or vsync-off")
+        parser.error("--profile cannot be combined with --save-check, fast or standalone")
     if args.prewarm and not args.profile:
         parser.error("--prewarm requires --profile (fast mode shares keys automatically)")
     if not args.host and not args.profile and modes - {"standalone", "fast"} and digest(args.lr) != PIN:

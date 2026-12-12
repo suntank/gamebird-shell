@@ -1,4 +1,5 @@
 """N64 launch and timing regressions using a scratch catalog and synthetic traces."""
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -9,6 +10,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools/n64"))
 import bench
+import compare
 
 helper = Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory(prefix="N64 test ") as temp:
@@ -128,8 +130,42 @@ assert m["speed_pct"] == m["slowest_second_pct"] == 100
 assert m["vi_ms"]["p95"] == 20 and m["submission_ms"]["p95"] == 40
 assert m["alsa_epipe"] == m["sdl_starved_callbacks"] == 1
 assert bench.summarize(events, 6, 45, 50, False, False)["alsa_epipe"] is None
+static = [line for line in events if line.startswith("V ")]
+assert bench.summarize(static, 1, 50, 50, False, False, allow_static=True)["submission_ms"] is None
+try:
+    bench.summarize(static, 1, 50, 50, False, False)
+    raise AssertionError("accepted a full run without frame submissions")
+except ValueError:
+    pass
 try:
     bench.summarize(events[:-1], 1, 50, 50, False, False)
     raise AssertionError("accepted a short run")
 except ValueError:
     pass
+
+# Split on a shared VI, including an audio error exactly at the boundary once.
+with tempfile.TemporaryDirectory() as temp:
+    batch = Path(temp)
+    trace = events[:-1] + ["A 1000000000", "X 1000000000", events[-1]]
+    for i in range(1, 51):
+        t = 1_000_000_000 + i * 25_000_000
+        trace.extend([f"F {t-1}", f"A {t}", f"V {t}"])
+    meta = dict(rom=dict(title="Test", sha256="a", hz=50), start=1, count=100,
+                mode="baseline", host_smoke=False, metrics=bench.summarize(trace, 1, 100, 50, False, False))
+    first = batch / "1-baseline"
+    first.mkdir()
+    (first / "events.txt").write_text("\n".join(trace))
+    (first / "result.json").write_text(json.dumps(meta))
+    blocks = list(compare.rows(batch, 1))
+    assert [r["speed_pct"] for r in blocks] == [100, 80]
+    assert [r["alsa_epipe"] for r in blocks] == [2, 0]
+    assert sum(r["submissions"] for r in blocks) == meta["metrics"]["submitted_frames"]
+    second = batch / "1-fast"
+    second.mkdir()
+    meta["rom"]["sha256"] = "b"
+    (second / "result.json").write_text(json.dumps(meta))
+    try:
+        list(compare.rows(batch))
+        raise AssertionError("accepted a different cartridge")
+    except ValueError as exc:
+        assert "mismatch" in str(exc)

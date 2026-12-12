@@ -11,7 +11,8 @@ sudo -n true
 log=$(mktemp /tmp/gb64-console.XXXXXXXX)
 cleanup() {
     kill -CONT "$menu" || true
-    cat "$log"
+    # A disconnected SSH client can close stdout before the session ends.
+    cat "$log" || true
     unlink "$log"
 }
 trap cleanup EXIT
