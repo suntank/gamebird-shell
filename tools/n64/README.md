@@ -4,6 +4,8 @@
 
 [Fast Mode with optimized Game Bird services](combined.md) covers the
 Extreme-G comparison, Mario Kart regression check and repeatable commands.
+The [scripted Extreme-G race](race.md) starts a single-player event with
+opponents and measures speed and audio after the countdown.
 
 Keep using normal play by default. The experimental core batches GLideN64
 draw calls for **Extreme-G US rev 0** on the Game Bird GLES2 path. It also
@@ -25,6 +27,12 @@ export GAMEBIRD_N64_FAST_CORE="$work/release/mupen64plus_libretro.so"
 ./build/gblaunch --db ./data/catalog.db --game-id "$ID" --n64-fast --show-effective --dry-run
 ./build/gblaunch --db ./data/catalog.db --game-id "$ID" --n64-fast --fresh
 ```
+
+For the big-endian Extreme-G US rev 0 cartridge only, prefix the Fast
+launch command with `GAMEBIRD_N64_FAST_AUDIO_MS=144` to try a larger ALSA
+buffer. This leaves the sample rate, resampling and sync settings alone.
+The extra 48 ms of queue capacity can delay sound and does not eliminate
+every race dropout. Omit the variable to keep the normal 96 ms setting.
 
 For the branch's menu and helper together, instead set
 `GAMEBIRD_N64_FAST_ROM` to **one exact** `games.path` string in their environment

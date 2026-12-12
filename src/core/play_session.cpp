@@ -2,12 +2,14 @@
 
 #include <cstdint>
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
 #include <iomanip>
 #include <iterator>
 #include <sstream>
+#include <string_view>
 #include <unistd.h>
 
 namespace gb::core {
@@ -22,14 +24,15 @@ bool NonemptyFile(const fs::path& path) {
   return fs::is_regular_file(path, ec) && fs::file_size(path, ec) > 0 && !ec;
 }
 
-// Restrict the optional SPI presenter to the tested big-endian Smash US
-// cartridge. This is a compatibility check, independent of the catalog title.
-bool SmashUs(const std::string& path) {
+// Check big-endian US rev 0 cartridges independently of the catalog title.
+using CartridgeCrc = std::array<unsigned char, 8>;
+constexpr CartridgeCrc kSmash{0x91, 0x6b, 0x8b, 0x5b, 0x78, 0x0b, 0x85, 0xa4};
+constexpr CartridgeCrc kExtremeG{0xfd, 0xa2, 0x45, 0xd2, 0xa7, 0x4a, 0x3d, 0x47};
+bool MatchesUsCartridge(const std::string& path, const CartridgeCrc& crc) {
   unsigned char header[64];
   std::ifstream input(path, std::ios::binary);
   if (!input.read(reinterpret_cast<char*>(header), sizeof header)) return false;
   constexpr unsigned char magic[] = {0x80, 0x37, 0x12, 0x40};
-  constexpr unsigned char crc[] = {0x91, 0x6b, 0x8b, 0x5b, 0x78, 0x0b, 0x85, 0xa4};
   return std::equal(std::begin(magic), std::end(magic), header) &&
          std::equal(std::begin(crc), std::end(crc), header + 16) &&
          header[62] == 'E' && header[63] == 0;
@@ -152,7 +155,7 @@ bool SelectN64FastMode(const std::string& db_path, EffectiveLaunch& launch, bool
   if (!launch.merged_override.core_path.empty() || flag == launch.argv.end() ||
       std::next(flag) == launch.argv.end() || *std::next(flag) != launch.effective_core) return false;
   const char* spi = std::getenv("GAMEBIRD_N64_SPI");
-  if (SmashUs(launch.info.rom_path)) {
+  if (MatchesUsCartridge(launch.info.rom_path, kSmash)) {
     // Only the original core passed the Smash frame comparison.
     if (!spi || !*spi || std::getenv("LD_PRELOAD")) return false;
     const fs::path library(spi);
@@ -237,6 +240,12 @@ bool PlaySession::Prepare(const std::string& db_path, const EffectiveLaunch& lau
   config += "savestates_in_content_dir = \"false\"\nauto_overrides_enable = \"false\"\n";
   std::ostringstream location;
   location << "savestate_directory = " << std::quoted(staging_.string()) << '\n';
+  // A larger queue delays sound. Keep it opt-in and scoped to this session.
+  if (const char* ms = std::getenv("GAMEBIRD_N64_FAST_AUDIO_MS");
+      ms && std::string_view(ms) == "144" && launch.environment.contains("GAMEBIRD_N64_SHADER_KEYS") &&
+      MatchesUsCartridge(launch.info.rom_path, kExtremeG)) {
+    config += "audio_latency = \"144\"\n";
+  }
   if (launch.environment.contains("GAMEBIRD_N64_SHADER_KEYS") || launch.core_source == kSpiMode) {
     // The experimental build must never share cartridge saves with the original.
     const auto sram = directory_ / "sram";

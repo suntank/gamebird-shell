@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
+#include <stdint.h>
 #include <string.h>
 #include "trace.h"
 
@@ -11,10 +12,36 @@ static void (*run_core)(void);
 static void (*set_video)(video_fn);
 static video_fn video;
 
+#if defined(GB_CHECK_VIDEO) || defined(GB_EXTREME_RACE)
+static unsigned vi;
+#endif
+
+#ifdef GB_EXTREME_RACE
+// Pinned lr-mupen64plus maps libretro B to N64 A. Override only the core's
+// input callback, never inject OS events or change the frontend's hotkeys.
+typedef int16_t (*state_fn)(unsigned, unsigned, unsigned, unsigned);
+static void (*set_input)(state_fn);
+static unsigned queries;
+static int16_t race_input(unsigned port, unsigned device, unsigned index, unsigned id)
+{
+    if (port || device != 1 || index) return 0;
+    if (id == 0) ++queries;
+    // Pulse Start, choose the defaults with A, then hold Z to accelerate.
+    if (vi >= 180 && vi <= 840) return id == 3 && vi % 60 < 10;
+    if (vi >= 900 && vi < 1680) return id == 0 && vi % 90 < 12;
+    return vi < 1990 ? id == 0 : id == 12;
+}
+
+static void register_input(state_fn cb)
+{
+    (void)cb;
+    set_input(race_input);
+}
+#endif
+
 #ifdef GB_CHECK_VIDEO
 #include <GLES2/gl2.h>
 #include <zlib.h>
-static unsigned vi;
 
 // Separate verification boots only. Read back the 240x240 KMS back buffer
 // before swap. Synchronous readback perturbs timing, so never score this run.
@@ -31,10 +58,13 @@ static void check_video(void)
 
 static void run(void)
 {
-#ifdef GB_CHECK_VIDEO
+#if defined(GB_CHECK_VIDEO) || defined(GB_EXTREME_RACE)
     ++vi;
 #endif
     run_core();
+#ifdef GB_EXTREME_RACE
+    if (vi == 900 && !queries) _exit(91);
+#endif
     // Pinned lr-mupen64plus yields from new_vi(), including duplicate VIs.
     gb_event('V');
 }
@@ -59,6 +89,22 @@ static void *lookup(void *handle, const char *name)
     if (!resolve) _exit(78);
     return resolve(handle, name);
 }
+
+#if defined(GB_CHECK_VIDEO) && defined(GB_EXTREME_RACE)
+// GLideN64 seeds its noise textures with wall time. Give both image checks
+// the same seed without disabling noise or changing any timed/play session.
+void srand(unsigned seed)
+{
+    void (*real_seed)(unsigned) = lookup(RTLD_NEXT, "srand");
+    Dl_info caller, core;
+    if (run_core && dladdr(__builtin_return_address(0), &caller) &&
+        dladdr(run_core, &core) && caller.dli_fbase == core.dli_fbase) {
+        seed = 64;
+        fprintf(stderr, "GB_RENDER_SEED %u\n", seed);
+    }
+    real_seed(seed);
+}
+#endif
 
 static long (*pcm_write)(void *, const void *, unsigned long);
 static int (*pcm_wait)(void *, int);
@@ -98,6 +144,12 @@ void *dlsym(void *handle, const char *name)
 {
     void *symbol = lookup(handle, name);
     if (!symbol) return NULL;
+#ifdef GB_EXTREME_RACE
+    if (!strcmp(name, "retro_set_input_state")) {
+        set_input = symbol;
+        return register_input;
+    }
+#endif
     if (!strcmp(name, "retro_run")) {
         run_core = symbol;
         return run;

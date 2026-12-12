@@ -53,6 +53,8 @@ if os.environ["FAST"] == "1":
         keys.write_text("scratch")
 assert [Path(x).name for x in cfg[:-1]] == expected, cfg
 session = Path(cfg[-1]).read_text()
+latency = [line for line in session.splitlines() if line.startswith("audio_latency")]
+assert latency == (['audio_latency = "144"'] if os.environ["EXPECT_BUFFER"] else [])
 if os.environ["FAST"] == "1":
     sram = Path(re.search('savefile_directory = "(.*)"', session)[1])
     assert sram.name == "sram" and sram.is_dir()
@@ -75,10 +77,12 @@ state.write_text("scratch")
     con.commit()
 
     sibling = fast
-    def check(*flags, fast=False, selected="", patched="", spi="", use_spi=False):
+    def check(*flags, fast=False, selected="", patched="", spi="", use_spi=False,
+              audio="144", expect_buffer=False):
         env = dict(os.environ, GAMEBIRD_N64_FAST_ROM=selected, GAMEBIRD_N64_FAST_CORE=str(patched),
                    GAMEBIRD_N64_SPI=str(spi), EXPECT_SPI=str(spi) if use_spi else "",
                    EXPECTED_CORE=str(core if use_spi else patched or sibling),
+                   GAMEBIRD_N64_FAST_AUDIO_MS=audio, EXPECT_BUFFER="1" if expect_buffer else "",
                    FAST=str(int(fast)), RESUME=str(int("--resume" in flags)))
         env.pop("LD_PRELOAD", None)
         subprocess.run([helper, "--db", db, "--game-id", "1", *flags], env=env, check=True)
@@ -119,6 +123,17 @@ state.write_text("scratch")
         header[63] = 1
         rom.write_bytes(header)
         check("--n64-fast", spi=library)
+    header[16:24] = bytes.fromhex("fda245d2a74a3d47")
+    rom.write_bytes(header)
+    check("--n64-fast", fast=True)  # wrong revision
+    header[63] = 0
+    rom.write_bytes(header)
+    check()
+    check("--n64-fast", patched=root / "missing.so")
+    check("--n64-fast", fast=True, audio="")
+    check("--n64-fast", fast=True, audio="1440")
+    check("--n64-fast", fast=True, expect_buffer=True)
+    check("--resume", selected=str(rom), fast=True, expect_buffer=True)
     con.execute("INSERT INTO launch_overrides VALUES (?,?,?,?,?,?)",
                 ("game", str(rom), str(other), 0, 0, 0))
     con.commit()
@@ -131,7 +146,8 @@ state.write_text("scratch")
     (root / "retroarch-gamebird.cfg").touch()
     options = root / "retroarch-mupen64plus-options.cfg"
     options.write_text('mupen64plus-aspect = "4:3"\n')
-    args = SimpleNamespace(host=False, config=root, input=pad, lr=core, fast_core=fast, ra="retroarch")
+    args = SimpleNamespace(host=False, config=root, input=pad, lr=core, fast_core=fast, ra="retroarch",
+                           fast_audio_ms=None)
     work = root / "scratch"
     work.mkdir()
     cmd, _ = bench.retroarch(args, work, rom, "vsync-off")
@@ -145,6 +161,18 @@ state.write_text("scratch")
     assert str(options) not in guard
     cmd, _ = bench.retroarch(args, work, rom, "fast")
     assert cmd[-2] == fast and "vsync-off.cfg" not in cmd[cmd.index("--appendconfig")+1]
+    assert "audio_latency" not in (work / "scratch.cfg").read_text()
+    args.fast_audio_ms = 128
+    bench.retroarch(args, work, rom, "fast")
+    assert 'audio_latency = "128"' in (work / "scratch.cfg").read_text()
+    bench.retroarch(args, work, rom, "baseline")
+    assert "audio_latency" not in (work / "scratch.cfg").read_text()
+    for opt in (["--extreme-race"], ["--fast-audio-ms", "144"]):
+        dest = work / "wrong-cartridge"
+        result = subprocess.run([sys.executable, bench.__file__, rom, dest,
+                                 "--modes", "fast", "--fast-core", fast, *opt],
+                                capture_output=True, text=True)
+        assert result.returncode == 2 and "tested US image" in result.stderr and not dest.exists()
 
     log = root / "video.log"
     log.write_text("startup\nGB_PIXEL 11 12345678\nGB_PIXEL 13 9abcdef0\n")
@@ -240,6 +268,12 @@ with tempfile.TemporaryDirectory() as temp:
     assert sum(r["submissions"] for r in blocks) == meta["metrics"]["submitted_frames"]
     second = batch / "1-fast"
     second.mkdir()
+    (second / "result.json").write_text(json.dumps(dict(meta, replay="extreme-g-atomic-novice-v1")))
+    try:
+        list(compare.rows(batch))
+        raise AssertionError("accepted a race paired with a demo")
+    except ValueError as exc:
+        assert "mismatch" in str(exc)
     meta["rom"]["sha256"] = "b"
     (second / "result.json").write_text(json.dumps(meta))
     try:

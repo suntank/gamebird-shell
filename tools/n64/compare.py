@@ -20,9 +20,9 @@ def rows(batch, seconds=0):
             raise ValueError(f"Expected a complete hardware run in {path}")
         start, count = run["start"], run["count"]
         hz = run["rom"]["hz"]
-        identity = (run["rom"]["sha256"], hz, start, count)
+        identity = (run["rom"]["sha256"], hz, start, count, run.get("replay"))
         if reference is not None and reference != identity:
-            raise ValueError(f"Cartridge or VI window mismatch in {path}")
+            raise ValueError(f"Cartridge, replay or VI window mismatch in {path}")
         reference = identity
         size = seconds * hz if seconds else count
         if start <= 0 or count <= 0 or hz not in (50, 60):

@@ -15,6 +15,7 @@ HERE = Path(__file__).resolve().parent
 RA = Path.home() / ".config/retroarch"
 PIN = "81616bec8a0ca8c6edb7a6607d3bdef58bcfaa6119c06e0765a7960f32bc0d4f"
 SMASH = "15592e79d3c5295cef4371d4992f0bd25bec2102fc29644c93e682f7ea99ef3d"
+EXTREME = "9e67bc574e40ef273759d587972655003d5213e625bfa68d3071dc9782d2071c"
 
 
 def digest(path):
@@ -117,6 +118,8 @@ def retroarch(args, work, rom, mode, save_check=None):
                     savestate_auto_load="false", savestate_auto_save="false", network_cmd_enable="false",
                     content_history_write="false", audio_enable="true", audio_mute_enable="false",
                     joypad_autoconfig_dir=args.config / "retroarch-autoconfig")
+    if mode == "fast" and args.fast_audio_ms is not None:
+        settings["audio_latency"] = args.fast_audio_ms
     if args.host:
         settings.update(video_threaded="false", gamemode_enable="false", video_fullscreen="false", video_windowed_fullscreen="false",
                         video_window_width="240", video_window_height="240",
@@ -247,6 +250,12 @@ def run(args, mode, info, out, probe):
                     hashes={str(f): digest(f) for f in files + [Path(shutil.which(cmd[0])), probe]})
         if keys:
             meta["preload_keys"] = len(keys.read_text().splitlines()) if keys.exists() else 0
+            if keys.exists():
+                meta["preload_sha256"] = digest(keys)
+        if args.extreme_race:
+            meta["replay"] = "extreme-g-atomic-novice-v1"
+        if mode == "fast" and args.fast_audio_ms is not None:
+            meta["fast_audio_ms"] = args.fast_audio_ms
         out.mkdir()
         report = out / "result.json"
         report.write_text(json.dumps(meta, indent=2)+"\n")
@@ -264,6 +273,10 @@ def run(args, mode, info, out, probe):
             verify_spi(metrics, (out / "emulator.log").read_text(errors="replace"))
             meta["spi"] = str(args.spi)
         if args.check_video:
+            if args.extreme_race:
+                if "GB_RENDER_SEED 64" not in (out / "emulator.log").read_text(errors="replace").splitlines():
+                    raise ValueError("No deterministic renderer seed for race image check")
+                meta["render_seed"] = 64
             frames = frame_checksums(out / "emulator.log", args.start, args.count)
             if len(frames) != metrics["submitted_frames"]:
                 raise ValueError("Expected a checksum for each frame submission")
@@ -295,6 +308,11 @@ def main():
                         help="save and reload SRAM and auto state with one core in scratch storage")
     parser.add_argument("--check-video", action="store_true",
                         help="compare stock and Fast 240x240 pre-swap frames separately from timing")
+    parser.add_argument("--extreme-race", action="store_true",
+                        help="play the US rev 0 Extreme-G race using fixed controller inputs")
+    parser.add_argument("--fast-audio-ms", type=int, choices=range(64, 193), metavar="64..192",
+                        help="override RetroArch audio latency only on Extreme-G Fast runs")
+    parser.add_argument("--warm-from", type=Path, help="copy this cartridge's shader keys from a prior batch")
     parser.add_argument("--host", action="store_true", help="smoke only, no real audio or panel")
     parser.add_argument("--start", type=int, default=3600, help="first cold-boot VI, one-based")
     parser.add_argument("--count", type=int, default=1800, help="number of VI intervals")
@@ -333,6 +351,13 @@ def main():
         parser.error("positive start, count, repeats and timeout required")
     info = identify(args.rom)
     modes = {args.save_check} if args.save_check else set(args.modes)
+    if args.extreme_race or args.fast_audio_ms is not None:
+        if info["sha256"] != EXTREME or args.save_check or "standalone" in modes or args.host:
+            parser.error("Extreme-G options require the tested US image and Pi libretro runs")
+    if args.fast_audio_ms is not None and "fast" not in modes:
+        parser.error("--fast-audio-ms requires the fast mode")
+    if args.warm_from and (args.save_check or args.spi or "fast" not in modes):
+        parser.error("--warm-from requires the Fast core")
     if args.spi and (args.host or "fast" not in modes or info["sha256"] != SMASH
                      or not args.spi.is_file() or args.spi.suffix != ".so"
                      or any(c.isspace() or c == ":" for c in str(args.spi))):
@@ -350,12 +375,17 @@ def main():
     if not args.host and not args.profile and modes - {"standalone", "fast"} and digest(args.lr) != PIN:
         parser.error("VI hook only verified for the pinned Game Bird lr-mupen64plus")
     args.out.mkdir(mode=0o700)
+    if args.warm_from:
+        name = info["sha256"] + ".keys"
+        shutil.copyfile(args.warm_from / name, args.out / name)
     if args.save_check:
         check_saves(args)
         return
     with tempfile.TemporaryDirectory(prefix="gb64-probe-") as tmp:
         probe = Path(tmp) / "probe.so"
         flags = ["-DGB_CHECK_VIDEO", "-lGLESv2", "-lz"] if args.check_video else []
+        if args.extreme_race:
+            flags.append("-DGB_EXTREME_RACE")
         if args.spi and args.check_video:
             flags.append("-DGB_CHECK_DAMAGE")
         subprocess.run(["cc", "-shared", "-O2", "-fPIC", "-Wall", "-Wextra",
