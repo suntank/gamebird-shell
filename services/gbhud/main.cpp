@@ -1,4 +1,3 @@
-#include <algorithm>
 #include <atomic>
 #include <csignal>
 #include <cstdint>
@@ -6,7 +5,6 @@
 #include <fstream>
 #include <set>
 #include <string>
-#include <vector>
 
 #include <arpa/inet.h>
 #include <linux/input.h>
@@ -15,6 +13,8 @@
 
 #include "core/time.h"
 #include "platform/input_evdev.h"
+#include "platform/volume.h"
+#include "retroarch_process.h"
 
 namespace {
 
@@ -22,34 +22,9 @@ std::atomic<bool> running{true};
 
 void Stop(int) { running = false; }
 
-std::vector<pid_t> RetroArchPids() {
-  std::vector<pid_t> result;
-  std::error_code error;
-  for (const auto& entry : std::filesystem::directory_iterator("/proc", error)) {
-    if (error) break;
-    const std::string pid = entry.path().filename().string();
-    if (pid.empty() ||
-        !std::all_of(pid.begin(), pid.end(), [](const unsigned char c) {
-          return c >= '0' && c <= '9';
-        })) {
-      continue;
-    }
-    std::ifstream comm(entry.path() / "comm");
-    std::string name;
-    if (std::getline(comm, name) && name == "retroarch") {
-      try {
-        result.push_back(static_cast<pid_t>(std::stol(pid)));
-      } catch (...) {
-      }
-    }
-  }
-  return result;
-}
-
-bool RetroArchRunning() { return !RetroArchPids().empty(); }
-
 void StopRetroArch() {
-  for (const auto pid : RetroArchPids()) ::kill(pid, SIGTERM);
+  // Always rediscover the targets before sending a signal.
+  for (const auto pid : gb::hud::ScanGames("/proc").emulators) ::kill(pid, SIGTERM);
 }
 
 bool SendRetroArchCommand(const std::string& command) {
@@ -79,6 +54,23 @@ bool RuntimeOverlayIsCritical() {
   return false;
 }
 
+void AdjustGameVolume(bool up, bool retroarch) {
+  // HDMI uses a separate audio device. Keep RetroArch's software controls
+  // there, and as a fallback on systems without the handheld PCM mixer.
+  if (::access("/run/gamebird-tv-mode", F_OK) != 0) {
+    // The service runs from /, with gbhud installed in the shell's build/.
+    std::error_code ec;
+    const auto exe = std::filesystem::read_symlink("/proc/self/exe", ec);
+    const auto file = exe.parent_path().parent_path() / "data" / "volume";
+    const int percent = gb::platform::AdjustPcmVolume(up, file);
+    if (percent >= 0) {
+      if (retroarch) SendRetroArchCommand("SHOW_MSG Volume " + std::to_string(percent) + "%");
+      return;
+    }
+  }
+  if (retroarch) SendRetroArchCommand(up ? "VOLUME_UP" : "VOLUME_DOWN");
+}
+
 void SetOverlayVisible(bool& visible, const bool desired) {
   if (visible == desired) return;
   // The runtime overlay always has exactly two pages: hidden and one fixed
@@ -101,7 +93,7 @@ int main() {
   std::uint64_t start_hold_started_ms = 0;
   std::uint64_t last_volume_adjust_ms = 0;
   std::uint64_t last_process_check_ms = 0;
-  bool retroarch_active = false;
+  gb::hud::GameProcess game;
   bool overlay_visible = false;
   bool critical_overlay = false;
 
@@ -110,16 +102,13 @@ int main() {
     input.WaitAndPoll(frame, 100);
     const auto now = gb::core::NowMs();
 
-    if (last_process_check_ms == 0 || now - last_process_check_ms >= 1000) {
-      const bool was_active = retroarch_active;
-      retroarch_active = RetroArchRunning();
+    // Check the first input after the shell releases its grabs immediately.
+    if (last_process_check_ms == 0 || now - last_process_check_ms >= 1000 ||
+        (!game.pid && !frame.events.empty())) {
+      const auto previous = game;
+      game = gb::hud::FindGame("/proc", previous.pid);
       last_process_check_ms = now;
-      if (!was_active && retroarch_active) {
-        // RetroArch always loads overlay page zero (hidden) for a new process.
-        overlay_visible = false;
-        critical_overlay = RuntimeOverlayIsCritical();
-      }
-      if (was_active && !retroarch_active) {
+      if (previous.pid && previous.pid != game.pid) {
         start_devices.clear();
         select_devices.clear();
         start_hold_started_ms = 0;
@@ -127,8 +116,15 @@ int main() {
         overlay_visible = false;
         critical_overlay = false;
       }
+      if (game.retroarch && previous.pid != game.pid) {
+        // RetroArch always loads overlay page zero (hidden) for a new process.
+        overlay_visible = false;
+        critical_overlay = RuntimeOverlayIsCritical();
+      }
     }
 
+    if (!game.pid) continue;
+    const bool retroarch_active = game.retroarch;
     for (const auto& event : frame.events) {
       if (!event.mapped_button) {
         continue;
@@ -167,10 +163,10 @@ int main() {
       const bool volume_down = event.button == gb::platform::Button::Down ||
                                event.button == gb::platform::Button::LeftStickDown ||
                                event.button == gb::platform::Button::RightStickDown;
-      if (retroarch_active && !start_devices.empty() && direction_press &&
+      if (start_devices.contains(event.device_path) && direction_press &&
           (volume_up || volume_down) &&
           (last_volume_adjust_ms == 0 || now - last_volume_adjust_ms >= 140)) {
-        SendRetroArchCommand(volume_up ? "VOLUME_UP" : "VOLUME_DOWN");
+        AdjustGameVolume(volume_up, retroarch_active);
         last_volume_adjust_ms = now;
       }
     }

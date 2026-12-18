@@ -1,6 +1,7 @@
 // Exercise the real shell router with an isolated catalog, without SDL or GPIO.
 #define main gamebird_shell_program_main
 #include "../src/main.cpp"
+#include "../services/gbhud/retroarch_process.h"
 #undef main
 #include <iostream>
 #include <thread>
@@ -56,6 +57,143 @@ int main(int argc, char** argv) {
         .filename=rom.filename().string(), .title=title, .sort_title=title, .size_bytes=3}), "game inserted");
   }
   LibraryState lib;
+  {
+    // Exercise the shortcut and a fresh UI each boot with a simulated mixer.
+    const auto mixer = dir / "amixer";
+    const auto state = dir / "volume";
+    const auto level = dir / "level";
+    std::ofstream(mixer) << R"sh(#!/bin/sh
+cd "${0%/*}" || exit 1
+case "$*" in
+  "-M -c 0 sset PCM 5%+") value=37 ;;
+  "-M -c 0 sset PCM 5%-") value=0 ;;
+  "-M -c 0 sset PCM "[0-9]*%) value=${6%\%} ;;
+  *) exit 1 ;;
+esac
+echo "Mono: Playback 123 [$value%] [on]"
+test ! -f fail || exit 1
+echo "$value" > level
+)sh";
+    fs::permissions(mixer, fs::perms::owner_all);
+    fs::create_symlink("/usr/bin/timeout", dir / "timeout");
+    const std::string old_path = std::getenv("PATH");
+    setenv("PATH", dir.c_str(), 1);
+    auto boot = [&](std::vector<Button> buttons, bool tv = false, bool delayed_output = false) {
+      LibraryState fresh;
+      fresh.tv_mode = tv;
+      auto boot_args = args;
+      if (delayed_output) boot_args.presenter = "fbdev";
+      fresh.settings.menu_sounds = false;
+      int polls = 0;
+      RunUiLoop([&](gb::platform::InputFrame& input, int) {
+          if (++polls > 1 || buttons.empty()) {
+            if (delayed_output && polls <= 100) {
+              gb::core::SleepMs(20);
+              int value = -1;
+              std::ifstream(level) >> value;
+              if (!fs::exists(dir / "ready") || value != 37) return false;
+            }
+            input.quit_requested = true;
+            return false;
+          }
+          for (const auto button : buttons) {
+            gb::platform::InputEvent event;
+            event.button = button;
+            event.raw_type = 1;
+            event.raw_value = 1;
+            input.events.push_back(event);
+          }
+          return true;
+        }, [](const gb::render::Surface240&) {}, [](int, std::string&) { return 0; },
+        [](std::string&) { return 0; }, nullptr, db, fresh, boot_args);
+      return fresh.volume_percent;
+    };
+    auto read = [](const fs::path& file) {
+      int value = -1;
+      std::ifstream(file) >> value;
+      return value;
+    };
+    boot({});
+    Expect(!fs::exists(level), "no mixer write on first boot");
+    Expect(boot({Button::Start, Button::Up}) == 37 && read(state) == 37 &&
+           !fs::exists(args.settings_path), "save actual PCM level without saving menu settings");
+    fs::remove(level);
+    boot({}, true);
+    Expect(!fs::exists(level), "TV mode skips handheld volume restore");
+    boot({});
+    Expect(read(level) == 37, "new shell restores the last successful volume");
+    std::ofstream(dir / "fail").put('1');
+    Expect(boot({Button::Start, Button::Down}) == -1 && read(state) == 37,
+           "failed mixer commands preserve saved volume");
+    fs::remove(dir / "fail");
+    boot({Button::Start, Button::Down});
+    fs::remove(level);
+    boot({});
+    Expect(read(level) == 0, "zero volume survives reboot");
+    fs::remove(level);
+    std::ofstream(state) << "101\n";
+    boot({});
+    Expect(!fs::exists(level), "invalid saved volume leaves mixer untouched");
+    fs::remove(state);
+    // WirePlumber can expose a dummy output first, then set PCM to its own
+    // default. A shortcut used while it starts must survive that reset.
+    const auto pactl = dir / "pactl";
+    std::ofstream(pactl) << R"sh(#!/bin/sh
+cd "${0%/*}" || exit 1
+if test ! -f dummy; then
+  echo dummy > dummy
+  echo '1 auto_null'
+else
+  echo 40 > level
+  echo ready > ready
+  echo '2 alsa_output.platform-test'
+fi
+)sh";
+    fs::permissions(pactl, fs::perms::owner_all);
+    fs::create_directories(dir / "pulse");
+    std::ofstream(dir / "pulse/native").put('1');
+    const char* runtime = std::getenv("XDG_RUNTIME_DIR");
+    const std::string old_runtime = runtime ? runtime : "";
+    setenv("XDG_RUNTIME_DIR", dir.c_str(), 1);
+    std::ofstream(state) << "35\n";
+    boot({Button::Start, Button::Up}, false, true);
+    Expect(fs::exists(dir / "ready") && read(level) == 37 && read(state) == 37,
+           "restore latest shortcut after hardware output replaces dummy sink");
+    if (runtime) setenv("XDG_RUNTIME_DIR", old_runtime.c_str(), 1);
+    else unsetenv("XDG_RUNTIME_DIR");
+    fs::remove(state);
+    setenv("PATH", old_path.c_str(), 1);
+  }
+  {
+    const auto root = dir / "proc";
+    auto comm = [&](const char* pid, const char* name) {
+      fs::create_directories(root / pid);
+      std::ofstream(root / pid / "comm") << name << '\n';
+    };
+    comm("self", "retroarch");
+    comm("1", "retroarch-test");
+    comm("0", "retroarch");
+    comm("2foo", "retroarch");
+    comm("3", "gblaunch-test");
+    Expect(!gb::hud::FindGame(root, 0).pid, "ignore nonnumeric PIDs and partial process names");
+    comm("10", "gblaunch");
+    comm("11", "quake2");
+    const auto native = gb::hud::FindGame(root, 0);
+    Expect(native.pid == 10 && !native.retroarch, "detect a native game through gblaunch");
+    Expect(gb::hud::ScanGames(root).emulators.empty(), "exclude native games from RetroArch exit targets");
+    comm("42", "retroarch");
+    const auto emulator = gb::hud::FindGame(root, native.pid);
+    Expect(emulator.pid == 42 && emulator.retroarch, "prefer RetroArch over its waiting launcher");
+    comm("43", "retroarch");
+    Expect(gb::hud::FindGame(root, 42).pid == 42, "keep the active RetroArch PID");
+    Expect(gb::hud::ScanGames(root).emulators.size() == 2, "find both RetroArch processes");
+    comm("42", "other");
+    Expect(gb::hud::FindGame(root, 42).pid == 43, "discard a reused PID");
+    fs::remove(root / "43/comm");
+    Expect(gb::hud::FindGame(root, 43).pid == 10, "fall back to the remaining launcher");
+    fs::remove(root / "10/comm");
+    Expect(!gb::hud::FindGame(root, 10).pid, "clear the game after launcher exit");
+  }
   {
     const auto wifi = ParseWifiConnection(
         "GENERAL.STATE:100 (connected)\nGENERAL.CONNECTION:Home\\:WiFi\n"

@@ -37,6 +37,7 @@
 #include "platform/platform_fbdev.h"
 #include "platform/platform_sdl.h"
 #include "platform/proc.h"
+#include "platform/volume.h"
 #include "render/surface_240.h"
 #include "render/assets.h"
 #include "render/theme.h"
@@ -396,7 +397,6 @@ struct LibraryState {
   int volume_percent = -1;
   std::uint64_t volume_last_read_ms = 0;
   std::uint64_t volume_last_adjust_ms = 0;
-  std::string volume_error;
   UpdateStatus update_status;
   std::uint64_t update_last_read_ms = 0;
   std::uint64_t update_notice_until_ms = 0;
@@ -4504,48 +4504,6 @@ void DrawBatteryHud(gb::render::Surface240& surface,
       low ? kWarningRed : theme.text_dim, 1);
 }
 
-int ParseAlsaVolumePercent(const std::string& text) {
-  const auto percent = text.find('%');
-  if (percent == std::string::npos || percent == 0) return -1;
-  std::size_t begin = percent;
-  while (begin > 0 && std::isdigit(static_cast<unsigned char>(text[begin - 1]))) {
-    --begin;
-  }
-  if (begin == percent) return -1;
-  try {
-    return std::clamp(std::stoi(text.substr(begin, percent - begin)), 0, 100);
-  } catch (...) {
-    return -1;
-  }
-}
-
-bool RefreshVolume(LibraryState& lib) {
-  const auto result = RunShellCapture("timeout 4s amixer -M -c 0 sget PCM");
-  const int parsed = ParseAlsaVolumePercent(result.output);
-  if (!result.process.launched || result.process.exit_code != 0 || parsed < 0) {
-    lib.volume_percent = -1;
-    lib.volume_error = "volume mixer unavailable";
-    return false;
-  }
-  lib.volume_percent = parsed;
-  lib.volume_error.clear();
-  return true;
-}
-
-bool AdjustVolume(LibraryState& lib, const int direction) {
-  const std::string amount = direction > 0 ? "5%+" : "5%-";
-  const auto result = RunShellCapture("timeout 4s amixer -M -c 0 sset PCM " + amount);
-  const int parsed = ParseAlsaVolumePercent(result.output);
-  if (!result.process.launched || result.process.exit_code != 0 || parsed < 0) {
-    lib.volume_percent = -1;
-    lib.volume_error = "volume change failed";
-    return false;
-  }
-  lib.volume_percent = parsed;
-  lib.volume_error.clear();
-  return true;
-}
-
 void UpdateBatteryHud(gb::platform::Ina219Battery* battery,
                       gb::ui::UIState& state,
                       LibraryState& lib) {
@@ -4594,7 +4552,7 @@ void UpdateBatteryHud(gb::platform::Ina219Battery* battery,
   if (held_long &&
       (lib.volume_last_read_ms == 0 || now - lib.volume_last_read_ms >= 2000)) {
     const int previous_volume = lib.volume_percent;
-    RefreshVolume(lib);
+    lib.volume_percent = gb::platform::ReadPcmVolume();
     lib.volume_last_read_ms = now;
     changed = changed || previous_volume != lib.volume_percent;
   }
@@ -5251,6 +5209,26 @@ int RunUiLoop(const std::function<bool(gb::platform::InputFrame&, int)>& poll_in
   std::uint64_t next_library_refresh_ms = gb::core::NowMs() + 2000;
 
   gb::ui::MenuMotion motion;
+  const auto volume_file = lib.tv_mode ? std::filesystem::path{}
+      : std::filesystem::path(args.db_path).parent_path() / "volume";
+  // Restore before menu sounds. ALSA may still be coming up during early boot.
+  int volume_attempts = volume_file.empty() ? 0 : 5;
+  std::uint64_t next_volume_attempt_ms = 0;
+  const auto restore_volume = [&] {
+    if (gb::platform::RestorePcmVolume(volume_file)) {
+      volume_attempts = 0;
+    } else if (--volume_attempts == 0) {
+      gb::core::Log(gb::core::LogLevel::Warn, "Could not restore PCM volume");
+    } else {
+      next_volume_attempt_ms = gb::core::NowMs() + 1000;
+    }
+  };
+  if (volume_attempts) restore_volume();
+  std::future<void> audio_output;
+  if (args.presenter == "fbdev" && !volume_file.empty()) {
+    audio_output = gb::platform::WaitForAudioOutput();
+  }
+
   gb::platform::MenuAudio audio;
   if (lib.settings.menu_sounds) audio.Prepare();
   // Both presenters feed this path after remapping and chord/release filtering.
@@ -5341,6 +5319,14 @@ int RunUiLoop(const std::function<bool(gb::platform::InputFrame&, int)>& poll_in
     const bool update_busy = state.screen == gb::ui::Screen::Update && UpdateIsBusy(lib.update_status);
     const int idle_ms = update_busy ? 100 : (lib.nest && lib.nest->Busy() ? 33 : 250);
     const auto now_ms = gb::core::NowMs();
+    if (audio_output.valid() &&
+        audio_output.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
+      audio_output.get();
+      // Read the file again so an early shortcut takes precedence over boot state.
+      volume_attempts = 5;
+      next_volume_attempt_ms = 0;
+    }
+    if (volume_attempts && now_ms >= next_volume_attempt_ms) restore_volume();
     const int wait_ms = audio.Update(now_ms, state.needs_redraw ? 0 : motion.WaitMs(now_ms, idle_ms));
     const bool has_input = poll_input(frame, wait_ms);
 
@@ -5451,7 +5437,9 @@ int RunUiLoop(const std::function<bool(gb::platform::InputFrame&, int)>& poll_in
           constexpr std::uint64_t kVolumeRepeatMs = 140;
           if (lib.volume_last_adjust_ms == 0 ||
               now - lib.volume_last_adjust_ms >= kVolumeRepeatMs) {
-            AdjustVolume(lib, shell_button == gb::platform::Button::Up ? 1 : -1);
+            lib.volume_percent = gb::platform::AdjustPcmVolume(
+                shell_button == gb::platform::Button::Up, volume_file);
+            if (lib.volume_percent >= 0) volume_attempts = 0;
             lib.volume_last_adjust_ms = now;
             lib.volume_last_read_ms = now;
           }

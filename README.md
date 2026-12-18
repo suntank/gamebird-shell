@@ -270,7 +270,13 @@ The framebuffer shell reads the existing INA219 battery monitor directly over
 I²C; no Python overlay process is required. Hold the physical `Start` button
 for about 0.85 seconds to show voltage, charge/discharge state, a battery
 gauge, and the current volume. While holding Start, use D-pad Up/Down to
-change the ALSA PCM volume in 5% steps. Releasing Start hides the held panel.
+change the ALSA PCM volume in 5% steps. This shortcut works in the handheld
+menu, RetroArch and native games launched through GameBird, including Plastic
+Platoon. Native games receive the button presses too and do not show the
+RetroArch volume message. Each change saves the mixer percentage to
+`data/volume` for the next boot, even if you power off during a game.
+TV Mode keeps RetroArch's separate HDMI volume controls.
+Releasing Start hides the held panel.
 When charging begins, the battery gauge appears briefly; at 20% or lower it is
 red, and below 5% it flashes until charging resumes. The default is the
 original monitor address `0x43` on `/dev/i2c-1`:

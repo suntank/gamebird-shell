@@ -274,6 +274,7 @@ add_library(gbshell_runtime OBJECT
   src/platform/input_sdl.cpp
   src/platform/input_evdev.cpp
   src/platform/audio_sdl.cpp
+  src/platform/volume.cpp
   src/platform/battery_ina219.cpp
   src/platform/proc.cpp
   ${GBSHELL_DB_SOURCES}
@@ -307,6 +308,8 @@ if(GBSHELL_BUILD_SERVICES)
     src/core/logging.cpp
     src/core/time.cpp
     src/platform/input_evdev.cpp
+    src/platform/proc.cpp
+    src/platform/volume.cpp
   )
   target_include_directories(gbhud PRIVATE src)
   target_compile_options(gbhud PRIVATE -Wall -Wextra -Wpedantic)
