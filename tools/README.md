@@ -45,3 +45,6 @@ manifest validation, safe extraction, rollback, direct Python/native launch,
 persistent saves, launch diagnostics, and shell library integration. With
 services enabled, `nest_package_test` runs fixture games through the real
 `gblaunch` helper. See `docs/nest-packages.md` for the download ZIP format.
+
+See [Handheld performance](handheld/README.md) for the passive controller
+probe, isolated service checks, and reversible 240×240 SPI menu replay.

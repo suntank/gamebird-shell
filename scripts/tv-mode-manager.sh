@@ -13,12 +13,16 @@ autoconfig_destination_dir=/home/gamebird/.config/retroarch/autoconfig
 gpio_device=gamebird-controls
 gpio_driver=/sys/bus/platform/drivers/gpio-keys
 drm_class=/sys/class/drm
+spi_device=/sys/bus/spi/devices/spi0.0
 last_display_error=
+profile_checks_left=0
 
 hdmi_connected() {
   for status in "$drm_class"/card*-HDMI-A-*/status; do
     [ -r "$status" ] || continue
-    [ "$(cat "$status")" = connected ] && return 0
+    if IFS= read -r connection < "$status" && [ "$connection" = connected ]; then
+      return 0
+    fi
   done
   return 1
 }
@@ -42,16 +46,23 @@ set_panel_display() {
   for panel_card in "$drm_class"/card[0-9]*; do
     panel_number=${panel_card##*/card}
     case "$panel_number" in ''|*[!0-9]*) continue ;; esac
-    panel_device=$(readlink -f "$panel_card/device") || continue
-    case "$panel_device" in
-      */spi0.0|*/spi0.0/*) ;;
-      *) continue ;;
-    esac
+    if [ -d "$spi_device/drm" ]; then
+      # Both paths resolve to the same device on the GamePi13. Use the
+      # shell's inode comparison instead of spawning readlink per card.
+      [ "$panel_card/device" -ef "$spi_device" ] || continue
+    else
+      # Older drivers may register the DRM card below a child device.
+      panel_device=$(readlink -f "$panel_card/device") || continue
+      case "$panel_device" in
+        */spi0.0|*/spi0.0/*) ;;
+        *) continue ;;
+      esac
+    fi
     panel_found=0
     for panel_status in "$panel_card"-*/status; do
       [ -e "$panel_status" ] || continue
       panel_found=1
-      panel_current=$(cat "$panel_status") || {
+      IFS= read -r panel_current < "$panel_status" || {
         panel_error="cannot read $panel_status"
         return 1
       }
@@ -101,10 +112,14 @@ install_autoconfig() {
     source_dir=$autoconfig_source_dir/$driver
     destination_dir=$autoconfig_destination_dir/$driver
     [ -d "$source_dir" ] || continue
-    mkdir -p "$destination_dir"
+    [ -d "$destination_dir" ] || mkdir -p "$destination_dir"
     for profile in "$source_dir"/*.cfg; do
       [ -r "$profile" ] || continue
-      destination="$destination_dir/$(basename "$profile")"
+      destination="$destination_dir/${profile##*/}"
+      # Restored copies can predate identical source files. Check missing
+      # profiles every poll, existing content on startup, switches and every
+      # 30 polls. Leave the one-second display and GPIO checks independent.
+      if [ "$profile_checks_left" -gt 0 ] && [ -r "$destination" ]; then continue; fi
       if [ ! -r "$destination" ] || ! cmp -s "$profile" "$destination"; then
         install -o gamebird -g gamebird -m 0644 "$profile" "$destination"
       fi
@@ -113,7 +128,6 @@ install_autoconfig() {
 }
 
 apply_mode() {
-  install_autoconfig
   if hdmi_connected; then
     mode=tv
   else
@@ -122,6 +136,11 @@ apply_mode() {
 
   previous=handheld
   [ -e "$state_file" ] && previous=tv
+
+  if [ "$mode" != "$previous" ]; then profile_checks_left=0; fi
+  install_autoconfig
+  if [ "$profile_checks_left" -eq 0 ]; then profile_checks_left=30; fi
+  profile_checks_left=$((profile_checks_left - 1))
 
   if ! set_panel_display "$mode"; then
     display_error=$panel_error
@@ -140,7 +159,7 @@ apply_mode() {
   fi
 
   if [ "$mode" = tv ]; then
-    : > "$state_file"
+    if [ "$previous" != tv ]; then : > "$state_file"; fi
     if [ "$previous" != tv ] || [ ! -e "$active_input_config" ]; then
       set_active_input_config "$tv_input_config"
     fi
@@ -148,7 +167,7 @@ apply_mode() {
       printf '%s' "$gpio_device" > "$gpio_driver/unbind"
     fi
   else
-    rm -f "$state_file"
+    if [ "$previous" = tv ]; then rm -f "$state_file"; fi
     if [ "$previous" != handheld ] || [ ! -e "$active_input_config" ]; then
       set_active_input_config "$handheld_input_config"
     fi

@@ -15,6 +15,7 @@ class FbdevPresenter {
 
   bool Init(const std::string& fbdev_path);
   void Present(const render::Surface240& surface);
+  void Invalidate() { repaint_ = true; }
   void Shutdown();
 
   [[nodiscard]] bool IsReady() const;
@@ -23,7 +24,6 @@ class FbdevPresenter {
   void SetConsoleGraphicsMode();
   void RestoreConsoleTextMode();
   void SetConsoleCursorVisible(bool visible);
-  void BlitRgb565(const render::Surface240& surface, const render::Rect& rect);
   void BlitXrgb8888(const render::Surface240& surface, const render::Rect& rect);
   void BlitScaled(const render::Surface240& surface);
   render::Rect ClampRect(const render::Rect& rect,
@@ -43,8 +43,8 @@ class FbdevPresenter {
   int yoffset_ = 0;
   int tty_fd_ = -1;
   bool tty_graphics_mode_ = false;
-
-  bool warned_unsupported_format_ = false;
+  bool spi_panel_ = false;
+  bool repaint_ = true;
 };
 
 }  // namespace gb::platform

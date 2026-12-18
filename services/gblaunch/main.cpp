@@ -21,6 +21,7 @@ struct Args {
   bool dry_run = false;
   bool show_effective = false;
   bool validate_all = false;
+  bool n64_fast = false;
   gb::core::PlayMode play_mode = gb::core::PlayMode::Fresh;
 };
 
@@ -41,6 +42,7 @@ Args ParseArgs(const int argc, char** argv) {
     if (arg == "--resume") { out.play_mode = gb::core::PlayMode::Resume; continue; }
     if (arg == "--resume-backup") { out.play_mode = gb::core::PlayMode::Backup; continue; }
     if (arg == "--fresh") { out.play_mode = gb::core::PlayMode::Fresh; continue; }
+    if (arg == "--n64-fast") { out.n64_fast = true; continue; }
     if (arg == "--dry-run") {
       out.dry_run = true;
       continue;
@@ -254,7 +256,7 @@ int main(int argc, char** argv) {
   if (args.game_id <= 0 && !args.validate_all) {
     gb::core::Log(gb::core::LogLevel::Error,
                   "usage: gblaunch --db <path> (--game-id <id> [--dry-run] "
-                  "[--show-effective] [--fresh|--resume|--resume-backup] | --validate-all)");
+                  "[--show-effective] [--n64-fast] [--fresh|--resume|--resume-backup] | --validate-all)");
     return 2;
   }
 
@@ -276,6 +278,11 @@ int main(int argc, char** argv) {
                   "launch resolution failed: " + build_error);
     WriteResult(args, "Cannot launch: " + build_error);
     return 1;
+  }
+  if (gb::core::SelectN64FastMode(args.db_path, effective, args.n64_fast)) {
+    gb::core::Log(gb::core::LogLevel::Info, "Experimental N64 Fast Mode");
+  } else if (args.n64_fast) {
+    gb::core::Log(gb::core::LogLevel::Warn, "N64 Fast Mode unavailable, using normal launch");
   }
   std::vector<std::string> cmd_argv = effective.argv;
   if (!LogLaunchIssues(effective)) {

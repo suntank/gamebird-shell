@@ -302,6 +302,15 @@ add_executable(gbshell src/main.cpp)
 target_link_libraries(gbshell PRIVATE gbshell_runtime)
 target_compile_options(gbshell PRIVATE -Wall -Wextra -Wpedantic)
 
+add_executable(pack_wallpaper EXCLUDE_FROM_ALL tools/handheld/pack_wallpaper.cpp
+  src/render/image_cache.cpp src/render/surface_240.cpp)
+target_include_directories(pack_wallpaper PRIVATE src)
+target_link_libraries(pack_wallpaper PRIVATE PNG::PNG JPEG::JPEG ZLIB::ZLIB)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_executable(menu_replay EXCLUDE_FROM_ALL tools/handheld/menu_replay.cpp)
+  target_link_libraries(menu_replay PRIVATE gbshell_runtime ZLIB::ZLIB)
+endif()
+
 if(GBSHELL_BUILD_SERVICES)
   add_executable(gbhud
     services/gbhud/main.cpp
@@ -345,6 +354,21 @@ if(GBSHELL_BUILD_SERVICES)
 endif()
 
 if(BUILD_TESTING)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(handheld_test tests/handheld_test.cpp)
+    target_include_directories(handheld_test PRIVATE services)
+    target_link_libraries(handheld_test PRIVATE gbshell_runtime ZLIB::ZLIB)
+    target_compile_options(handheld_test PRIVATE -Wall -Wextra -Wpedantic -UNDEBUG)
+    add_test(NAME handheld_test COMMAND handheld_test)
+    set_tests_properties(handheld_test PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    pkg_check_modules(N64_SPI QUIET IMPORTED_TARGET libdrm gbm)
+    if(N64_SPI_FOUND)
+      add_executable(n64_spi_test tests/n64_spi_test.c)
+      target_link_libraries(n64_spi_test PRIVATE PkgConfig::N64_SPI Threads::Threads ${CMAKE_DL_LIBS})
+      target_compile_options(n64_spi_test PRIVATE -Wall -Wextra -UNDEBUG)
+      add_test(NAME n64_spi_test COMMAND n64_spi_test)
+    endif()
+  endif()
   add_executable(ui_preview tools/ui_preview.cpp)
   target_link_libraries(ui_preview PRIVATE gbshell_runtime)
 
@@ -399,6 +423,8 @@ if(BUILD_TESTING)
     add_test(NAME updater_test
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/updater_test.py ${CMAKE_CURRENT_SOURCE_DIR}/scripts/gamebird-updater.sh)
     if(GBSHELL_BUILD_SERVICES)
+      add_test(NAME n64_test
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/n64_test.py $<TARGET_FILE:gblaunch>)
       add_test(NAME gblaunch_session_test
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/gblaunch_session_test.py $<TARGET_FILE:gblaunch>)
     endif()

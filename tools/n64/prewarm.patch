@@ -1,0 +1,31 @@
+--- a/GLideN64/src/Combiner.cpp
++++ b/GLideN64/src/Combiner.cpp
+@@ -0,0 +1 @@
++#include <cstdlib>
+@@ -73,0 +75,5 @@
++// Game Bird GLES2: optionally prepare the game's previously seen modes
++// before the first VI. Never reuse driver binaries or change the shader.
++static bool gbPreloading = false;
++static const size_t gbLimit = 64;
++
+@@ -83,0 +90,13 @@
++	const char *path = std::getenv("GAMEBIRD_N64_SHADER_KEYS");
++	if (path && !config.generalEmulation.enableHWLighting) {
++		std::ifstream in(path);
++		unsigned cycle;
++		u64 mux;
++		gbPreloading = true;
++		for (size_t i = 0; i < gbLimit && (in >> cycle >> mux); ++i) {
++			if (cycle > G_CYC_2CYCLE) break;
++			gDP.otherMode.cycleType = cycle;
++			cmbInfo.setCombine(mux);
++		}
++		gbPreloading = false;
++	}
+@@ -275,0 +295,6 @@
++		const char *path = std::getenv("GAMEBIRD_N64_SHADER_KEYS");
++		if (path && !gbPreloading && !config.generalEmulation.enableHWLighting &&
++		    gDP.otherMode.cycleType <= G_CYC_2CYCLE && m_combiners.size() < gbLimit) {
++			std::ofstream(path, std::ios::app) << unsigned(gDP.otherMode.cycleType)
++			                                   << ' ' << _mux << '\n';
++		}

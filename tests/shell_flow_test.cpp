@@ -1,7 +1,6 @@
 // Exercise the real shell router with an isolated catalog, without SDL or GPIO.
 #define main gamebird_shell_program_main
 #include "../src/main.cpp"
-#include "../services/gbhud/retroarch_process.h"
 #undef main
 #include <iostream>
 #include <thread>
@@ -163,36 +162,6 @@ fi
     else unsetenv("XDG_RUNTIME_DIR");
     fs::remove(state);
     setenv("PATH", old_path.c_str(), 1);
-  }
-  {
-    const auto root = dir / "proc";
-    auto comm = [&](const char* pid, const char* name) {
-      fs::create_directories(root / pid);
-      std::ofstream(root / pid / "comm") << name << '\n';
-    };
-    comm("self", "retroarch");
-    comm("1", "retroarch-test");
-    comm("0", "retroarch");
-    comm("2foo", "retroarch");
-    comm("3", "gblaunch-test");
-    Expect(!gb::hud::FindGame(root, 0).pid, "ignore nonnumeric PIDs and partial process names");
-    comm("10", "gblaunch");
-    comm("11", "quake2");
-    const auto native = gb::hud::FindGame(root, 0);
-    Expect(native.pid == 10 && !native.retroarch, "detect a native game through gblaunch");
-    Expect(gb::hud::ScanGames(root).emulators.empty(), "exclude native games from RetroArch exit targets");
-    comm("42", "retroarch");
-    const auto emulator = gb::hud::FindGame(root, native.pid);
-    Expect(emulator.pid == 42 && emulator.retroarch, "prefer RetroArch over its waiting launcher");
-    comm("43", "retroarch");
-    Expect(gb::hud::FindGame(root, 42).pid == 42, "keep the active RetroArch PID");
-    Expect(gb::hud::ScanGames(root).emulators.size() == 2, "find both RetroArch processes");
-    comm("42", "other");
-    Expect(gb::hud::FindGame(root, 42).pid == 43, "discard a reused PID");
-    fs::remove(root / "43/comm");
-    Expect(gb::hud::FindGame(root, 43).pid == 10, "fall back to the remaining launcher");
-    fs::remove(root / "10/comm");
-    Expect(!gb::hud::FindGame(root, 10).pid, "clear the game after launcher exit");
   }
   {
     const auto wifi = ParseWifiConnection(

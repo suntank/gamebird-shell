@@ -91,14 +91,9 @@ std::string ToLower(std::string s) {
   return s;
 }
 
-ProbeResult ProbeEventDevice(const std::string& event_path) {
+ProbeResult ProbeEventDevice(const std::string& event_path, int fd) {
   ProbeResult out;
   out.path = event_path;
-
-  const int fd = open(event_path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-  if (fd < 0) {
-    return out;
-  }
 
   out.name = ReadDeviceNameFromFd(fd);
   const std::string lower_name = ToLower(out.name);
@@ -120,8 +115,6 @@ ProbeResult ProbeEventDevice(const std::string& event_path) {
   const auto key_bits = has_ev_key ? ReadEventBits(fd, EV_KEY, KEY_MAX) : std::vector<unsigned char>{};
   const auto abs_bits = has_ev_abs ? ReadEventBits(fd, EV_ABS, ABS_MAX) : std::vector<unsigned char>{};
   const auto rel_bits = has_ev_rel ? ReadEventBits(fd, EV_REL, REL_MAX) : std::vector<unsigned char>{};
-
-  close(fd);
 
   const bool has_mouse_btn = TestBit(key_bits, BTN_MOUSE);
   const bool has_rel_xy = TestBit(rel_bits, REL_X) && TestBit(rel_bits, REL_Y);
@@ -185,7 +178,7 @@ ProbeResult ProbeEventDevice(const std::string& event_path) {
   return out;
 }
 
-std::vector<ProbeResult> ProbeAllEventDevices() {
+std::vector<ProbeResult> ProbeAllEventDevices(InputWatch* watch = nullptr) {
   std::vector<ProbeResult> probes;
   try {
     for (const auto& entry : std::filesystem::directory_iterator("/dev/input")) {
@@ -193,7 +186,14 @@ std::vector<ProbeResult> ProbeAllEventDevices() {
       if (path.find("/dev/input/event") != 0) {
         continue;
       }
-      probes.push_back(ProbeEventDevice(path));
+      const int fd = open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+      if (fd < 0) {
+        if (watch) watch->Reset();
+        continue;
+      }
+      const auto probe = ProbeEventDevice(path, fd);
+      close(fd);
+      probes.push_back(probe);
     }
   } catch (const std::exception&) {
     return {};
@@ -303,7 +303,7 @@ bool EvdevInput::OpenDevicePath(const std::string& path, const bool grab_input) 
   Device dev;
   dev.fd = fd;
   dev.path = path;
-  const ProbeResult probe = ProbeEventDevice(path);
+  const ProbeResult probe = ProbeEventDevice(path, fd);
   dev.name = probe.name;
   dev.bus = probe.bus;
   dev.bus_type = probe.bus_type;
@@ -466,7 +466,12 @@ bool EvdevInput::RefreshDevices(const bool force) {
 
   std::set<std::string> desired;
   if (auto_mode_) {
-    const auto probes = ProbeAllEventDevices();
+    // On the handheld, closing even an unused evdev descriptor can block
+    // for tens of milliseconds. Watch before probing so hotplug during a
+    // scan is picked up on the next refresh.
+    if (!force && !devices_.empty() && watch_.Unchanged()) return true;
+    watch_.Start("/dev/input");
+    const auto probes = ProbeAllEventDevices(&watch_);
     const std::string primary = SelectPrimaryPath(probes);
     for (const auto& probe : probes) {
       if (probe.is_gamepad) {
@@ -498,7 +503,7 @@ bool EvdevInput::RefreshDevices(const bool force) {
   }
   for (const auto& path : desired) {
     if (!open_paths.count(path)) {
-      OpenDevicePath(path, grab_input_);
+      if (!OpenDevicePath(path, grab_input_)) watch_.Reset();
     }
   }
   RebuildDevicePath();
@@ -961,12 +966,14 @@ bool EvdevInput::WaitAndPoll(InputFrame& out, const int timeout_ms) {
     }
   }
 
+  if (!disconnected.empty()) watch_.Reset();
   RemoveDevices(disconnected);
 
   return has_input;
 }
 
 void EvdevInput::Shutdown() {
+  watch_.Reset();
   for (auto& dev : devices_) {
     if (dev.fd < 0) {
       continue;
