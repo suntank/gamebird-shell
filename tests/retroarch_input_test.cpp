@@ -2,6 +2,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <set>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -39,6 +40,13 @@ int main() {
   };
   const std::string config =
       gb::core::BuildRetroArchInputConfig("Test Pad", bindings, 2);
+  std::istringstream lines(config);
+  std::set<std::string> keys;
+  for (std::string line; std::getline(lines, line);) {
+    if (!line.starts_with("input_")) continue;
+    const auto key = line.substr(0, line.find(' '));
+    Expect(keys.insert(key).second, "emit only one value for " + key);
+  }
   Expect(Contains(config, "# Active device: Test Pad"), "write device comment");
   Expect(Contains(config, "input_player1_joypad_index = \"2\""),
          "select active joypad index");

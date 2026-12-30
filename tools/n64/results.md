@@ -2,7 +2,8 @@
 
 **Super Smash Bros. reached about 91% speed with the new SPI presenter.**
 The earlier Extreme-G Fast core remains available separately. Neither passed
-a full clean-audio run. Keep stock as the default.
+a full clean-audio run. See the [current automatic profiles](README.md)
+for game selection and how to return to stock.
 No accessible local GoldenEye cartridge was found. Mario Kart 64 came from
 local storage outside the live catalog. No game was downloaded.
 

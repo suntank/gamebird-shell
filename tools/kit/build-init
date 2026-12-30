@@ -1,0 +1,23 @@
+#!/bin/busybox sh
+set -e
+/bin/busybox --install -s /bin
+export PATH=/bin
+trap 'echo INIT-ERROR; sync; reboot -f' EXIT
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+for module in /mod/*.ko; do
+    [ ! -f "$module" ] || insmod "$module"
+done
+sleep 1
+ls /dev/vd*
+mount -t ext4 -o ro,noload /dev/vda /base
+mount -t tmpfs tmpfs /base/run
+cp /copy-os.sh /provision.sh /install.sh /base/run/
+for dir in /dev /proc /sys; do mount --bind "$dir" "/base$dir"; done
+if grep -qw gamebird.copy=1 /proc/cmdline; then
+    script=copy-os
+else
+    script=provision
+fi
+exec chroot /base /bin/bash "/run/$script.sh"

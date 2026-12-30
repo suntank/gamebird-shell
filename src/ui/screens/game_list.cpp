@@ -31,7 +31,42 @@ void DrawCenteredText(render::Surface240& surface,
                     color, scale);
 }
 
+const render::CachedImage* GameArtwork(const std::string& path) {
+  static render::ImageCache cache(10);
+  std::string error;
+  return cache.LoadImage(path, error);
+}
+
+void DrawCartridge(render::Surface240& surface, const render::Theme& theme) {
+  // Give games without scraped artwork a Game Bird cartridge.
+  surface.FillRect(81, 49, 80, 102, theme.bg);
+  surface.FillRect(77, 46, 86, 99, theme.panel_border);
+  surface.FillRect(80, 43, 80, 104, theme.panel_border);
+  surface.FillRect(81, 46, 78, 96, theme.panel);
+  surface.FillRect(86, 60, 68, 61, theme.bg);
+  surface.StrokeRect(86, 60, 68, 61, theme.accent);
+  widgets::DrawBird(surface, {103, 71, 35, 28});
+  DrawCenteredText(surface, 109, "GAME BIRD", theme.gold);
+  for (int i = 0; i < 3; ++i)
+    surface.FillRect(97, 126 + 4 * i, 46, 2, theme.panel_border);
+  widgets::DrawSparkle(surface, 176, 67, 3, theme.gold);
+  widgets::DrawSparkle(surface, 65, 126, 2, theme.accent);
+}
+
 }  // namespace
+
+void DrawLaunchCover(render::Surface240& cover, const render::Theme& theme,
+                     const std::string& box_art_path) {
+  cover.Clear(0);
+  if (const auto* artwork = GameArtwork(box_art_path)) {
+    render::BlitImageFit(cover, *artwork, {0, 0, 240, 240}, std::nullopt);
+  } else {
+    render::Surface240 cartridge;
+    cartridge.Clear(0);
+    DrawCartridge(cartridge, theme);
+    cover.BlitScaled(cartridge.Pixels(), 240, 240, -120, -78, 480, 480);
+  }
+}
 
 void DrawGameList(render::Surface240& surface,
                   const render::Theme& theme,
@@ -60,25 +95,10 @@ void DrawGameBrowser(render::Surface240& surface,
   widgets::DrawMenuFrame(surface, theme, system_name);
 
   constexpr render::Rect art_bounds{16, 34, 208, 130};
-  static render::ImageCache image_cache(10);
-  std::string artwork_error;
-  const auto* artwork = image_cache.LoadPng(box_art_path, artwork_error);
-  if (artwork != nullptr) {
+  if (const auto* artwork = GameArtwork(box_art_path)) {
     render::BlitImageFit(surface, *artwork, art_bounds, theme.bg);
   } else {
-    // Give games without scraped artwork a Game Bird cartridge.
-    surface.FillRect(81, 49, 80, 102, theme.bg);
-    surface.FillRect(77, 46, 86, 99, theme.panel_border);
-    surface.FillRect(80, 43, 80, 104, theme.panel_border);
-    surface.FillRect(81, 46, 78, 96, theme.panel);
-    surface.FillRect(86, 60, 68, 61, theme.bg);
-    surface.StrokeRect(86, 60, 68, 61, theme.accent);
-    widgets::DrawBird(surface, {94, 65, 52, 40});
-    DrawCenteredText(surface, 109, "GAME BIRD", theme.gold);
-    for (int i = 0; i < 3; ++i)
-      surface.FillRect(97, 126 + 4 * i, 46, 2, theme.panel_border);
-    widgets::DrawSparkle(surface, 176, 67, 3, theme.gold);
-    widgets::DrawSparkle(surface, 65, 126, 2, theme.accent);
+    DrawCartridge(surface, theme);
   }
 
   widgets::DrawMenuFooter(surface, theme, "A:OPEN  B:BACK  START:MENU");

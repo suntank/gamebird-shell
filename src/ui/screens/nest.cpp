@@ -16,7 +16,6 @@
 #include <vector>
 
 #include "render/image_cache.h"
-#include "render/assets.h"
 #include "ui/widgets/chrome.h"
 #include "ui/widgets/list.h"
 #include "ui/widgets/text.h"
@@ -133,41 +132,24 @@ void ReadList(render::Surface240& surface, const render::Theme& theme,
   const int count = static_cast<int>(rows.size());
   if (!count) return;
   const int current = std::clamp(selected, 0, count - 1);
-  const int first = std::clamp(current - 1, 0, std::max(0, count - visible));
-  for (int row = 0; row < visible && first + row < count; ++row)
-    surface.FillRect(8, y + row * height, 220, height - 4, kNestPanel);
-  const int prior_first = std::clamp(theme.previous_index - 1, 0, std::max(0, count - visible));
-  const int offset = prior_first == first ? widgets::SelectionOffset(theme, current, first, height) : 0;
-  widgets::DrawSelection(surface, theme, {8, y + (current - first) * height + offset, 220, height - 4});
-  for (int row = 0; row < visible && first + row < count; ++row) {
-    const int index = first + row, top = y + row * height;
+  const auto window = widgets::ScrollingList(theme, current, count, visible, height, 1);
+  surface.ClipRows(y, y + visible * height);
+  for (int row = 0; row < window.rows; ++row)
+    surface.FillRect(8, y + row * height - window.shift, 220, height - 4, kNestPanel);
+  widgets::DrawSelection(surface, theme, {8, y + window.highlight, 220, height - 4});
+  for (int row = 0; row < window.rows; ++row) {
+    const int index = window.first + row, top = y + row * height - window.shift;
     const auto lines = Wrap(rows[index], 17);
     const int n = std::min(height >= 44 ? 2 : 1, static_cast<int>(lines.size()));
     for (int line = 0; line < n; ++line)
       Large(surface, 16, top + (height - 4 - n * 17 + 3) / 2 + line * 17, lines[line], theme.text, 204);
   }
+  surface.ClipRows();
   if (count > visible) {
     const int track = visible * height - 4, thumb = std::max(12, track * visible / count);
     surface.FillRect(232, y, 2, track, theme.panel_border);
-    surface.FillRect(232, y + (track - thumb) * first / (count - visible), 2, thumb, theme.accent);
+    surface.FillRect(232, y + int((track - thumb) * window.scroll / (count - visible)), 2, thumb, theme.accent);
   }
-}
-void NestMark(render::Surface240& surface, const render::Theme& theme,
-              const int x, const int y, const int scale = 1) {
-  static render::ImageCache images(1);
-  std::string error;
-  if (const auto* bird = images.LoadPng(render::BundledSystemArt("apps-icon.png").string(), error)) {
-    render::BlitImageFit(surface, *bird, {x, y, 22 * scale, 18 * scale}, std::nullopt, true);
-    return;
-  }
-  // A small bird sitting in its nest, drawn with the shell's pixel palette.
-  surface.FillRect(x + 7 * scale, y, 8 * scale, 7 * scale, theme.accent);
-  surface.FillRect(x + 5 * scale, y + 5 * scale, 12 * scale, 8 * scale, theme.accent);
-  surface.FillRect(x + 15 * scale, y + 3 * scale, 4 * scale, 2 * scale, theme.text);
-  surface.FillRect(x + 12 * scale, y + 2 * scale, scale, scale, theme.bg);
-  surface.FillRect(x + 2 * scale, y + 12 * scale, 18 * scale, 2 * scale, theme.text_dim);
-  surface.FillRect(x + 4 * scale, y + 14 * scale, 14 * scale, 2 * scale, theme.text_dim);
-  surface.FillRect(x + 7 * scale, y + 16 * scale, 8 * scale, 2 * scale, theme.text_dim);
 }
 void Stars(render::Surface240& surface, const render::Theme& theme,
            const int x, const int y, const int rating, const int scale = 1) {
@@ -193,7 +175,7 @@ struct NestController::Impl {
   enum class View { Home, Catalog, Detail, Installed, Updates, Filters, Parental,
                     Pin, Developer, Transfer, Remove, Rating, Artwork };
   enum class Work { Refresh, Catalog, Manifest, Image, Installed, Updates, Tags,
-                    Install, Uninstall, Rating, Code, Parental };
+                    Install, Uninstall, Rating, Code, Parental, SystemUpdates };
   struct SharedProgress {
     std::atomic<bool> cancel{false};
     std::mutex mutex;
@@ -225,6 +207,7 @@ struct NestController::Impl {
   std::shared_ptr<SharedProgress> progress;
   std::future<Result> future;
   std::optional<Job> pending;
+  std::optional<UpdateResult> system_result;
   Work working = Work::Refresh;
   View working_view = View::Home;
   View view = View::Home, detail_return = View::Catalog, rating_return = View::Detail;
@@ -250,6 +233,7 @@ struct NestController::Impl {
   std::string code, message, error, launch_path;
   bool parental_enabled = false, parental_locked = false, library_changed = false;
   bool force_locked = true;
+  bool family_only = false;
   bool external_error = false;
   bool transfer_success = false;
   int progress_percent = 0;
@@ -536,8 +520,8 @@ struct NestController::Impl {
         render::BlitImageFit(surface, *image, bounds, kNestBackground); return;
       }
     }
-    NestMark(surface, theme, bounds.x + bounds.w / 2 - 22,
-             bounds.y + bounds.h / 2 - 18, 2);
+    widgets::DrawBird(surface, {bounds.x + bounds.w / 2 - 35,
+                                bounds.y + bounds.h / 2 - 28, 70, 56});
   }
 };
 
@@ -550,6 +534,7 @@ void NestController::Configure(const nest::Config& config) {
 }
 void NestController::Open() {
   auto& s = *impl_;
+  s.family_only = false;
   if (!s.service) s.service = std::make_shared<nest::Service>();
   s.required_lock->store(true);
   ++*s.lock_epoch;
@@ -564,6 +549,23 @@ void NestController::Open() {
     return result;
   }});
 }
+
+void NestController::OpenFamilyFilter() {
+  auto& s = *impl_;
+  if (!s.service) s.service = std::make_shared<nest::Service>();
+  s.Home();
+  s.family_only = true;
+  s.view = Impl::View::Parental;
+  s.parental_selected = 0;
+  ++*s.lock_epoch;
+  s.force_locked = true;
+  s.Start({Impl::Work::Parental, s.view, [](nest::Service& api, const auto&) {
+    api.Lock();
+    return Impl::Result{};
+  }});
+}
+
+bool NestController::FamilyFilterEnabled() const { return impl_->parental_enabled; }
 
 MenuPosition NestController::Position() const {
   const auto& s = *impl_;
@@ -591,6 +593,20 @@ bool NestController::HandleButton(const Button button) {
   if (s.external_error) {
     if (button == Button::B) { s.error.clear(); s.external_error = false; }
     return false;
+  }
+  if (s.family_only) {
+    // Wait for the initial PIN state or a submitted PIN before leaving.
+    if (s.Active()) return false;
+    const bool done = s.view == View::Parental && button == Button::A &&
+        s.parental_selected == (s.parental_enabled && !s.parental_locked ? 2 : 1);
+    if (done || button == Button::Start || (s.view == View::Parental && button == Button::B)) {
+      s.pin.fill(0);
+      s.confirmation.fill(0);
+      s.family_only = false;
+      s.Home();
+      s.Relock();
+      return true;
+    }
   }
   if (button == Button::Start && s.view != View::Catalog && s.view != View::Filters) {
     if (s.view == View::Transfer && s.Active()) return false;
@@ -791,6 +807,43 @@ bool NestController::HandleButton(const Button button) {
   return false;
 }
 
+void NestController::RunSystemUpdates(std::vector<nest::UpdateInfo> offers) {
+  impl_->Start({Impl::Work::SystemUpdates, Impl::View::Home,
+      [offers = std::move(offers)](nest::Service& api, const auto& progress) {
+    Impl::Result result;
+    api.Lock();
+    if (offers.empty()) {
+      result.updates = api.CheckPackageUpdates();
+      return result;
+    }
+    // A failed package rolls back independently. Keep trying the others and
+    // return only the failures so a retry never reinstalls successful games.
+    for (std::size_t i = 0; i < offers.size(); ++i) {
+      const auto& offer = offers[i];
+      const auto report = [&](const nest::Progress& value) {
+        const auto stage = std::to_string(i + 1) + "/" + std::to_string(offers.size()) +
+                           " " + value.stage + " " + offer.title;
+        return progress({stage, value.completed, value.total});
+      };
+      if (!report({"Checking"})) break;
+      try {
+        api.InstallUpdate(offer, report);
+        result.library_changed = true;
+      } catch (const std::exception& error) {
+        result.updates.push_back(offer);
+        if (result.error.empty()) result.error = offer.title + ": " + error.what();
+      }
+    }
+    return result;
+  }});
+}
+
+std::optional<NestController::UpdateResult> NestController::TakeUpdateResult() {
+  return std::exchange(impl_->system_result, std::nullopt);
+}
+int NestController::ProgressPercent() const { return impl_->progress_percent; }
+const std::string& NestController::ProgressStage() const { return impl_->progress_stage; }
+
 bool NestController::Tick() {
   auto& s = *impl_;
   bool changed = false;
@@ -811,7 +864,10 @@ bool NestController::Tick() {
   s.parental_enabled = result.parental_enabled;
   s.parental_locked = s.parental_enabled && (s.force_locked || result.parental_locked);
   s.library_changed |= result.library_changed;
-  const bool visible = s.view == s.working_view && !s.pending;
+  if (result.kind == Impl::Work::SystemUpdates)
+    s.system_result = UpdateResult{std::move(result.updates), result.error};
+  const bool visible = s.view == s.working_view && !s.pending &&
+                       result.kind != Impl::Work::SystemUpdates;
   if (visible && !s.external_error) { s.error = result.error; if (!result.message.empty()) s.message = result.message; }
   using Work = Impl::Work;
   if (result.error.empty()) {
@@ -861,10 +917,10 @@ void NestController::Draw(render::Surface240& surface, const render::Theme& them
     Footer(surface, theme, "B Back"); return;
   }
   if (s.Loading()) {
-    NestMark(surface, theme, 98, 42, 2);
+    widgets::DrawBird(surface, {85, 36, 70, 56});
     Center(surface, 110, "LOADING...", theme.text, 2);
     Center(surface, 150, "Please wait", kNestMuted);
-    Footer(surface, theme, "B Back"); return;
+    Footer(surface, theme, s.family_only ? "Please wait" : "B Back"); return;
   }
   if (s.view == View::Home) {
     Frame(surface, theme, "NEST", std::to_string(s.home_selected + 1) + "/6");
@@ -990,6 +1046,7 @@ void NestController::Draw(render::Surface240& surface, const render::Theme& them
     if (!s.parental_enabled) rows = {"Set parental PIN", "Back"};
     else if (s.parental_locked) rows = {"Unlock with PIN", "Back"};
     else rows = {"Lock now", "Remove PIN", "Back"};
+    if (s.family_only) rows.back() = "Return to setup";
     ReadList(surface, theme, rows, s.parental_selected, 112, 30);
     Footer(surface, theme, "A Select  B Back"); return;
   }

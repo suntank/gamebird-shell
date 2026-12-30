@@ -23,6 +23,9 @@ class NestController {
 
   void Configure(const nest::Config& config);
   void Open();
+  // Standalone settings page. Cannot navigate to Nest's catalog.
+  void OpenFamilyFilter();
+  bool FamilyFilterEnabled() const;
   // True means return to the shell. B from Nest's home relocks the PIN.
   bool HandleButton(platform::Button button);
   MenuPosition Position() const;
@@ -32,6 +35,15 @@ class NestController {
   bool TakeLibraryChanged();
   std::string TakeLaunchPath();
   bool Busy() const;
+  struct UpdateResult {
+    std::vector<nest::UpdateInfo> remaining;
+    std::string error;
+  };
+  // Uses the store's single worker and library refresh path. Empty = check.
+  void RunSystemUpdates(std::vector<nest::UpdateInfo> offers);
+  std::optional<UpdateResult> TakeUpdateResult();
+  int ProgressPercent() const;
+  const std::string& ProgressStage() const;
   const std::map<std::string, nest::InstalledGame>& Installed() const;
   const std::vector<nest::Entry>& Catalog() const;
   // Shell launch/scan failures remain visible until B dismisses them.

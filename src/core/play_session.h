@@ -29,7 +29,11 @@ bool HasContinueSave(const std::string& db_path, const EffectiveLaunch& launch,
                      bool backup = false);
 std::filesystem::path PlayResultPath(const std::string& db_path, int game_id);
 
-// Optional per-ROM settings. Resolve before checking the core-specific Continue slot.
+// Reserved for automatic profiles, never selectable as ordinary libretro cores.
+inline constexpr char kN64FastCore[] = "mupen64plus_gbfast_libretro.so";
+inline constexpr char kN64SpiLibrary[] = "gamebird_n64_spi.so";
+
+// Resolve the cartridge profile before checking the core-specific Continue slot.
 bool SelectN64FastMode(const std::string& db_path, EffectiveLaunch& launch, bool requested = false);
 
 // A private per-launch state path prevents failed runs from replacing good saves.

@@ -95,13 +95,15 @@ std::string BuildRetroArchInputConfig(
       continue;
     }
 
-    const std::string prefix = "input_player1_" + control;
-    // Clear the other binding types so a generated mapping cannot trigger both
-    // the keyboard and joypad paths inherited from retroarch.cfg.
-    out << prefix << " = \"nul\"\n";
-    out << prefix << "_btn = \"nul\"\n";
-    out << prefix << "_axis = \"nul\"\n";
-    out << prefix << suffix << " = \"" << EscapeConfigValue(value) << "\"\n";
+    // RetroArch can use the first occurrence of a key. Write each field
+    // once, clearing only the binding types that aren't in use.
+    const auto escaped = EscapeConfigValue(value);
+    auto write_binding = [&](const std::string& prefix) {
+      for (const char* field : {"", "_btn", "_axis"}) {
+        out << prefix << field << " = \"" << (suffix == field ? escaped : "nul") << "\"\n";
+      }
+    };
+    write_binding("input_player1_" + control);
 
     // Keep GameBird's proven exit chord consistent for every mapped pad.
     // Select remains RetroArch's hotkey modifier and Start exits. The separate
@@ -113,10 +115,7 @@ std::string BuildRetroArchInputConfig(
       hotkey = "input_enable_hotkey";
     }
     if (!hotkey.empty()) {
-      out << hotkey << " = \"nul\"\n";
-      out << hotkey << "_btn = \"nul\"\n";
-      out << hotkey << "_axis = \"nul\"\n";
-      out << hotkey << suffix << " = \"" << EscapeConfigValue(value) << "\"\n";
+      write_binding(hotkey);
     }
   }
   return out.str();

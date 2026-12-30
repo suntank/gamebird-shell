@@ -402,7 +402,7 @@ std::vector<LaunchIssue> ValidateEffectiveLaunch(const EffectiveLaunch& launch) 
                  "append config is missing: " + config);
       }
     }
-    if (!launch.template_core.empty() && !launch.effective_core.empty() &&
+    if (!launch.merged_override.core_path.empty() && !launch.template_core.empty() &&
         launch.template_core != launch.effective_core) {
       AddIssue(issues, LaunchIssueSeverity::Warning,
                launch.core_source + " replaces system core " +

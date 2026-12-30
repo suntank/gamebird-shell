@@ -1,0 +1,6 @@
+# Keep the wireless passphrase on stdin, out of the command line and logs.
+gamebird ALL=(root) NOPASSWD: /usr/sbin/iw reg get
+gamebird ALL=(root) NOPASSWD: /usr/bin/env LC_ALL=C nmcli --colors no --wait 8 radio wifi on
+gamebird ALL=(root) NOPASSWD: /usr/bin/env LC_ALL=C nmcli --colors no --wait 20 -t -f SSID\,SIGNAL\,SECURITY\,IN-USE\,BSSID device wifi list ifname wlan0 --rescan yes
+gamebird ALL=(root) NOPASSWD: /usr/bin/env LC_ALL=C nmcli --colors no --wait 15 device disconnect wlan0
+gamebird ALL=(root) NOPASSWD: NOLOG_INPUT: /usr/bin/env ^LC_ALL=C nmcli --colors no --wait 65 (--ask )?device wifi connect .+ ifname wlan0$

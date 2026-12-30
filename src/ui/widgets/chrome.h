@@ -33,6 +33,14 @@ void DrawSparkle(render::Surface240& surface, int x, int y, int radius,
 void DrawBird(render::Surface240& surface, render::Rect bounds);
 void DrawSelection(render::Surface240& surface, const render::Theme& theme,
                    render::Rect bounds);
-int SelectionOffset(const render::Theme& theme, int current, int first, int step);
+struct ListWindow {
+  int first;
+  int rows;
+  int shift;
+  int highlight;
+  float scroll;
+};
+ListWindow ScrollingList(const render::Theme& theme, int current, int count,
+                         int visible, int step, int anchor);
 
 }  // namespace gb::ui::widgets

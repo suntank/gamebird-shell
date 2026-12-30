@@ -20,6 +20,9 @@ install_payload() {
     install -D -m 0644 "$project_dir/packaging/systemd/$name" \
       "$root/etc/systemd/system/$name"
   done
+  if [ -d "$root/home/gamebird/gamebird-shell" ]; then
+    python3 -I "$project_dir/scripts/install-setup.py" --root "${root:-/}"
+  fi
   systemctl --root="${root:-/}" enable gamebird-update-check.timer
 }
 

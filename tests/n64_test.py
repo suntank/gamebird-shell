@@ -16,8 +16,10 @@ import compare
 import draw_profile
 
 helper = Path(sys.argv[1]).resolve()
-with tempfile.TemporaryDirectory(prefix="N64 test ") as temp:
-    root = Path(temp)
+with tempfile.TemporaryDirectory(prefix="n64-") as temp:
+    cores = Path(temp)
+    root = cores / "N64 test"
+    root.mkdir()
     db = root / "catalog.db"
     subprocess.run([helper, "--db", db, "--validate-all"], check=True)
     rom = root / "Mock Game.z64"
@@ -28,9 +30,10 @@ with tempfile.TemporaryDirectory(prefix="N64 test ") as temp:
         rom.write_bytes(bytes(header[i ^ swap] for i in range(len(header))))
         info = bench.identify(rom)
         assert info["hz"] == 50 and info["revision"] == 1
-    core = root / "mupen64plus_libretro.so"
-    other = root / "mupen64plus_next_libretro.so"
-    fast = root / "mupen64plus_gbfast_libretro.so"
+    core = cores / "mupen64plus_libretro.so"
+    other = cores / "mupen64plus_next_libretro.so"
+    fast = cores / "mupen64plus_gbfast_libretro.so"
+    presenter = cores / "gamebird_n64_spi.so"
     base = root / "retroarch-n64.cfg"
     pad = root / "retroarch-input.cfg"
     for path in (core, other, base, pad):
@@ -40,11 +43,11 @@ with tempfile.TemporaryDirectory(prefix="N64 test ") as temp:
 import os, sys, re
 from pathlib import Path
 assert os.environ.get("LD_PRELOAD", "") == os.environ["EXPECT_SPI"]
+assert sys.argv[sys.argv.index("-L")+1] == os.environ["EXPECTED_CORE"]
 cfg = sys.argv[sys.argv.index("--appendconfig")+1].split("|")
 assert sys.argv.count("--appendconfig") == 1
 expected = ["retroarch-n64.cfg", "retroarch-input.cfg"]
 if os.environ["FAST"] == "1":
-    assert sys.argv[sys.argv.index("-L")+1] == os.environ["EXPECTED_CORE"]
     if os.environ["EXPECT_SPI"]:
         assert "GAMEBIRD_N64_SHADER_KEYS" not in os.environ
     else:
@@ -78,13 +81,18 @@ state.write_text("scratch")
 
     sibling = fast
     def check(*flags, fast=False, selected="", patched="", spi="", use_spi=False,
-              audio="144", expect_buffer=False):
-        env = dict(os.environ, GAMEBIRD_N64_FAST_ROM=selected, GAMEBIRD_N64_FAST_CORE=str(patched),
-                   GAMEBIRD_N64_SPI=str(spi), EXPECT_SPI=str(spi) if use_spi else "",
-                   EXPECTED_CORE=str(core if use_spi else patched or sibling),
-                   GAMEBIRD_N64_FAST_AUDIO_MS=audio, EXPECT_BUFFER="1" if expect_buffer else "",
+              audio="", expect_buffer=False, stock=core):
+        env = dict(os.environ, EXPECT_SPI=str(spi or presenter) if use_spi else "",
+                   EXPECTED_CORE=str(stock if use_spi or not fast else patched or sibling),
+                   EXPECT_BUFFER="1" if expect_buffer else "",
                    FAST=str(int(fast)), RESUME=str(int("--resume" in flags)))
         env.pop("LD_PRELOAD", None)
+        for key, value in (("FAST_ROM", selected), ("FAST_CORE", patched), ("SPI", spi),
+                           ("FAST_AUDIO_MS", audio)):
+            name = "GAMEBIRD_N64_" + key
+            env.pop(name, None)
+            if value:
+                env[name] = str(value)
         subprocess.run([helper, "--db", db, "--game-id", "1", *flags], env=env, check=True)
 
     check("--n64-fast")  # missing profile
@@ -112,32 +120,52 @@ state.write_text("scratch")
         header[16:24] = bytes.fromhex("916b8b5b780b85a4")
         header[62:64] = b"E\0"
         rom.write_bytes(header)
-        check(spi=library)
+        check()  # No presenter installed. Never use the Extreme-G core here.
         count = len(list((root / "continue").glob("*/current.auto")))
+        check(fast=True, spi=library, use_spi=True)
         check("--n64-fast")  # never fall through to the mismatched Extreme-G core
         check("--n64-fast", fast=True, spi=library, use_spi=True)
         assert len(list((root / "continue").glob("*/current.auto"))) == count + 1
         check("--resume", selected=str(rom), fast=True, spi=library, use_spi=True)
-        check("--resume", spi=library)
+        check("--resume")  # stock Continue remains independent
+        presenter.write_bytes(library.read_bytes())
+        check("--resume", fast=True, use_spi=True)  # automatic SPI profile
+        check(selected="a different ROM")
         check("--n64-fast", spi=root / "missing.so")
         header[63] = 1
         rom.write_bytes(header)
+        check()  # untested revision
         check("--n64-fast", spi=library)
     header[16:24] = bytes.fromhex("fda245d2a74a3d47")
     rom.write_bytes(header)
+    check()  # untested revision
     check("--n64-fast", fast=True)  # wrong revision
     header[63] = 0
     rom.write_bytes(header)
-    check()
+    check(fast=True)  # automatic GLES2 profile, default audio
+    check("--resume", fast=True)
+    check(selected="a different ROM")
+    check(patched=root / "missing.so")
+    check(patched=alias)
+    result = subprocess.run([helper, "--db", db, "--validate-all"], check=True,
+                            capture_output=True, text=True)
+    assert fast.name in result.stdout + result.stderr
+    assert "errors=0 warnings=0" in result.stdout + result.stderr
     check("--n64-fast", patched=root / "missing.so")
     check("--n64-fast", fast=True, audio="")
     check("--n64-fast", fast=True, audio="1440")
-    check("--n64-fast", fast=True, expect_buffer=True)
-    check("--resume", selected=str(rom), fast=True, expect_buffer=True)
+    check("--n64-fast", fast=True, audio="144", expect_buffer=True)
+    check("--resume", selected=str(rom), fast=True, audio="144", expect_buffer=True)
+    con.execute("INSERT INTO launch_overrides VALUES (?,?,?,?,?,?)",
+                ("game", str(rom), str(core), 0, 0, 0))
+    con.commit()
+    check()  # an explicit stock core pins normal play even when Fast Mode is installed
+    con.execute("DELETE FROM launch_overrides")
     con.execute("INSERT INTO launch_overrides VALUES (?,?,?,?,?,?)",
                 ("game", str(rom), str(other), 0, 0, 0))
     con.commit()
-    check("--n64-fast")
+    check(stock=other)
+    check("--n64-fast", stock=other)
     con.close()
 
     # Check the isolation config comes last even with a performance override.

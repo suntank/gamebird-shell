@@ -1,0 +1,7 @@
+# gbhud talks to RetroArch over the local loopback interface.
+table inet gamebird_hud {
+    chain input {
+        type filter hook input priority filter; policy accept;
+        iifname != "lo" udp dport 55355 drop
+    }
+}

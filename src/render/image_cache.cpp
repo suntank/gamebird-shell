@@ -20,14 +20,8 @@ constexpr int kMaxDecodedDimension = 4096;
 constexpr std::size_t kMaxDecodedPixels = 4U * 1024U * 1024U;
 constexpr int kCacheDimension = 240;
 
-bool DecodePng(const std::string& path, CachedImage& image, std::string& error) {
-  std::unique_ptr<std::FILE, int (*)(std::FILE*)> file(std::fopen(path.c_str(), "rb"),
-                                                       &std::fclose);
-  if (!file) {
-    error = "cannot open PNG";
-    return false;
-  }
-
+bool DecodePng(std::FILE* file, CachedImage& image, std::string& error,
+               std::span<const std::uint8_t> bytes = {}) {
   png_structp png = png_create_read_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
   if (!png) {
     error = "cannot initialize PNG reader";
@@ -45,7 +39,16 @@ bool DecodePng(const std::string& path, CachedImage& image, std::string& error) 
     return false;
   }
 
-  png_init_io(png, file.get());
+  if (file) {
+    png_init_io(png, file);
+  } else {
+    png_set_read_fn(png, &bytes, [](png_structp reader, png_bytep out, png_size_t size) {
+      auto& input = *static_cast<std::span<const std::uint8_t>*>(png_get_io_ptr(reader));
+      if (size > input.size()) png_error(reader, "truncated embedded PNG");
+      std::copy_n(input.data(), size, out);
+      input = input.subspan(size);
+    });
+  }
   png_read_info(png, info);
   png_uint_32 width = 0;
   png_uint_32 height = 0;
@@ -211,12 +214,15 @@ bool DecodeJpeg(const std::string& path, CachedImage& image, std::string& error)
 
 bool DecodeImage(const std::string& path, CachedImage& image, std::string& error) {
   std::array<unsigned char, 8> signature{};
-  std::FILE* file = std::fopen(path.c_str(), "rb");
+  std::unique_ptr<std::FILE, int (*)(std::FILE*)> file(std::fopen(path.c_str(), "rb"),
+                                                       &std::fclose);
   if (!file) { error = "cannot open artwork"; return false; }
-  const auto length = std::fread(signature.data(), 1, signature.size(), file);
-  std::fclose(file);
-  if (length == signature.size() && png_sig_cmp(signature.data(), 0, signature.size()) == 0)
-    return DecodePng(path, image, error);
+  const auto length = std::fread(signature.data(), 1, signature.size(), file.get());
+  if (length == signature.size() && png_sig_cmp(signature.data(), 0, signature.size()) == 0) {
+    std::rewind(file.get());
+    return DecodePng(file.get(), image, error);
+  }
+  file.reset();
   if (length >= 3 && signature[0] == 0xff && signature[1] == 0xd8 && signature[2] == 0xff)
     return DecodeJpeg(path, image, error);
   error = "unsupported artwork format (PNG/JPEG required)";
@@ -224,6 +230,13 @@ bool DecodeImage(const std::string& path, CachedImage& image, std::string& error
 }
 
 }  // namespace
+
+CachedImage DecodeEmbeddedPng(std::span<const std::uint8_t> bytes) {
+  CachedImage image;
+  std::string error;
+  if (!DecodePng(nullptr, image, error, bytes)) return {};
+  return image;
+}
 
 ImageCache::ImageCache(const std::size_t max_entries) : max_entries_(max_entries) {}
 

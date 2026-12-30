@@ -52,6 +52,8 @@ void DrawGameList(render::Surface240& surface,
                   const std::vector<std::string>& games,
                   int selected,
                   const std::string& status);
+void DrawLaunchCover(render::Surface240& cover, const render::Theme& theme,
+                     const std::string& box_art_path);
 void DrawGameBrowser(render::Surface240& surface,
                      const render::Theme& theme,
                      const std::string& system_name,
@@ -105,6 +107,7 @@ void DrawWifi(render::Surface240& surface,
               int selected,
               const std::string& password_or_country,
               int keyboard_page,
-              const std::string& status);
+              const std::string& status,
+              bool setup = false);
 
 }  // namespace gb::ui::screens

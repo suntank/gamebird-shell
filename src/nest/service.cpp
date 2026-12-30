@@ -653,7 +653,7 @@ CatalogPage Service::FetchCatalog(const CatalogQuery& query) {
   return page;
 }
 
-std::vector<Entry> Service::FetchAllCatalog() {
+std::vector<Entry> Service::FetchAllCatalog(bool require_online) {
   CatalogQuery q;
   q.per_page=100;
   std::vector<Entry> out;
@@ -661,6 +661,7 @@ std::vector<Entry> Service::FetchAllCatalog() {
   for (int n=1;n<=1000;++n) {
     q.page=n;
     auto p=FetchCatalog(q);
+    if (require_online && p.offline) Fail("Nest catalog unavailable");
     for (auto& e:p.entries)if (seen.insert(e.slug).second)out.push_back(std::move(e));
     if (n>=p.total_pages)break;
   }
@@ -695,7 +696,7 @@ std::vector<Tag> Service::FetchTags() {
   return out;
 }
 
-Manifest Service::FetchManifest(const std::string& slug) {
+Manifest Service::FetchManifest(const std::string& slug, bool require_online) {
   if (!ValidSlug(slug))Fail("Invalid game identifier");
   auto cache=config_.data_dir/"cache"/("manifest-"+Hash(slug)+".json");
   Json j;
@@ -703,7 +704,7 @@ Manifest Service::FetchManifest(const std::string& slug) {
     j=Api(config_,"api/game/"+Escape(slug));
     WriteJson(cache,j);
   } catch (...) {
-    if (!fs::exists(cache))throw;
+    if (require_online || !fs::exists(cache))throw;
     j=ReadJson(cache);
   }
   Manifest m;
@@ -912,6 +913,33 @@ std::vector<UpdateInfo> Service::FindUpdates(const std::vector<Entry>& entries) 
     break;
   }
   return out;
+}
+
+std::vector<UpdateInfo> Service::CheckPackageUpdates() {
+  const auto games = LoadInstalled();
+  if (games.empty()) return {};
+  std::vector<UpdateInfo> offers;
+  for (const auto& entry : FetchAllCatalog(true)) {
+    const auto game = games.find(entry.slug);
+    if (game == games.end() || game->second.package_format_version != 1 ||
+        !IsNewer(entry.version, game->second.installed_version)) continue;
+    offers.push_back({entry.slug, game->second.title, game->second.installed_version, entry.version});
+  }
+  return offers;
+}
+
+void Service::InstallUpdate(const UpdateInfo& offer, const ProgressCallback& progress) {
+  const auto games = LoadInstalled();
+  const auto game = games.find(offer.game_id);
+  if (game == games.end() || game->second.package_format_version != 1 ||
+      game->second.installed_version != offer.installed_version ||
+      !IsNewer(offer.latest_version, offer.installed_version))
+    Fail("Installed game changed. Check again");
+  const auto manifest = FetchManifest(offer.game_id, true);
+  if (manifest.slug != offer.game_id || manifest.version != offer.latest_version ||
+      manifest.download.version != offer.latest_version)
+    Fail("Nest release changed. Check again");
+  Install(manifest, progress);
 }
 
 bool Service::IsNewer(const std::string& latest,const std::string& current) {

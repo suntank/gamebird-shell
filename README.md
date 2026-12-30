@@ -10,7 +10,7 @@ This repository now includes Milestone 7 foundations:
 - SDL2 presenter for Ubuntu development
 - FBDEV presenter for deterministic `/dev/fb*` output
 - EVDEV input backend with basic auto-detection of gamepad event device
-- Screen router with Home + placeholder screens
+- First-time setup on handheld and TV, with replay from Settings
 - Gamepad and keyboard navigation
 - SQLite catalog with schema init + migrations (`games.is_present`, root health)
 - Root-aware incremental scanner that preserves games when storage is unavailable
@@ -35,6 +35,7 @@ This repository now includes Milestone 7 foundations:
   - Rebuild thumbnails (placeholder pipeline job)
   - Run queued jobs
   - Export diagnostics text report
+  - Manage Wi-Fi, Samba ROM sharing and SSH
 - Native Game Bird Nest store, integrated into the Start menu (no Python or
   Pygame needed for Nest)
 
@@ -70,17 +71,67 @@ Controls:
 - Live Input Test: press each control to mark it; `Select` returns (B is tested
   as an input here)
 
+### First-time setup
+
+On the first Game Bird boot, choose **Get started** or press **B** to skip.
+Setup walks through Wi-Fi, the time zone, the network name and the optional
+Nest family filter. Each step has a way to continue without changes. Press
+**B** to go back or **Start** on a step to leave setup. Open **Settings →
+First-time setup** at any time to run it again. The last page offers Home
+and Nest. Replays return to Settings unless you choose Nest.
+
+- Wi-Fi uses the same controls as **Tools → Wi-Fi**. Press **B** from its
+  overview to return to setup. A connection already submitted to the system
+  can finish in the background.
+- Select a region and city, or UTC. Left and Right jump a page. Use **X**
+  to save a new device name and **Y** to delete a letter.
+- The Nest PIN hides mature titles in Nest. It does not restrict local ROMs,
+  system tools or administrator access. Leaving the filter page relocks Nest.
+- The handheld and TV framebuffer launcher read `setup-v1` beside the catalog.
+  It stores only the last step, `done` or `skipped`. SDL starts on Home.
+  A manual replay leaves the original completion marker in place.
+
+### Copy games over Wi-Fi
+
+Connect to a trusted Wi-Fi network. Open **Tools → Network Access** and
+select **Samba ROM share**. Press **A**, check the prompt and press **X**
+to confirm. Save the generated password before it disappears after 90 seconds.
+Use the displayed address and the username `gamebird` on your computer.
+
+- In Windows File Explorer, enter `\\<ip>\GameBird` in the address bar.
+- In Finder's Connect to Server or a Linux file manager, use `smb://<ip>/GameBird`.
+
+Copy your game files to the correct system folder, such as `n64`, `snes`
+or `psx`. Choose **Tools → Rescan Library** when copying is finished.
+Install Game Bird titles through Nest to keep them connected to the store.
+
+**SSH admin login** is a separate option in Network Access. It grants
+administrator access on the kit. Use `ssh gamebird@<ip>` with the separate
+password displayed on the handheld. Both services start off and remember
+the owner's choice across restarts. **X** refreshes the address and service
+state. **Y** starts a password change. To turn a service off, press **A**
+and confirm with **X**. Finish transfers and log out before turning access off.
+
+See [installation and hardware checks](docs/setup.md) for the required system files.
+
 ### Menu effects
 
 **Settings → Menu Sounds** and **Settings → Menu Animations** are independent.
 Both start on, including for existing settings files. Press A to try a change,
 then choose **Save Settings** to keep it after a restart.
 
-The shell plays short synthesized sounds through SDL's default audio device
-on both the handheld and desktop. It releases the device before launching a
-game or RetroArch. The menus still work if audio is unavailable. Highlights
-and page transitions respond to each press immediately and stop redrawing
-when the motion finishes.
+Repeated directions cycle through three pitches. Adding a favorite gives
+you a brief burst of gold stars. On Home, the bird occasionally blinks and
+flutters after eight seconds without input. Game launches zoom the cover
+or a Game Bird cartridge into view, with a short jingle when sound is on.
+Disabling animations skips this launch sequence.
+
+The shell uses SDL's default audio device and releases it before launching
+a game or RetroArch. The menus still work if audio is unavailable. Movement
+responds to new input from the current visible position. Frames follow
+20 ms deadlines and skip missed frames. The display can combine updates,
+so this timing does not guarantee a particular refresh rate. The shell
+stops redrawing between animations.
 
 ### Game Bird Nest
 
@@ -165,10 +216,14 @@ Continue states are tied to the ROM and core file identities; replacing a ROM
 or updating/changing a core makes old Continue states unavailable rather than
 loading them into a potentially incompatible core. Existing states are kept
 on disk. Normal sessions leave `savefile_directory` unchanged.
-The [experimental N64 Fast Mode](tools/n64/README.md) uses its own SRAM
-directory and Continue slots. See the [Pi benchmark results](tools/n64/results.md)
-before opting in.
-It owns the automatic-state directory and disables RetroArch's additional
+[N64 Fast Mode](tools/n64/README.md) runs automatically for the supported
+big-endian US revision 0 releases of Extreme-G and Super Smash Bros. when
+their respective optimizations are installed. Each profile has separate SRAM
+and Continue slots. Other games use the configured core. To use stock saves,
+select `mupen64plus_libretro.so` explicitly in **Launch options**.
+See the [Pi benchmark results](tools/n64/results.md) for audio limitations.
+
+The launcher owns the automatic-state directory and disables RetroArch's additional
 per-core/game `.cfg` auto-overrides so they cannot redirect these states;
 use the shell's **Launch options** for core and configuration overrides.
 Numbered manual state slots created during managed sessions are retained
@@ -354,26 +409,31 @@ inside its 60×60 artwork panel, aspect-fit it, and keep a small RGB565 cache so
 the SPI display is not repeatedly decoding files. Missing, malformed, or very
 large images safely fall back to `NO ART`.
 
+The Systems screen shows only consoles with at least one present game visible
+under the current **Show hidden games** setting. Adding the first game brings
+its console into view after scanning. Empty directories and saves stay out of
+the list. Copy single-game archives into a named system folder. A loose ZIP,
+7z or BIN file at the share root does not identify a console.
+
+The kit supports GB, GBC, GBA, NES and Genesis cartridges alongside SNES, N64
+and PlayStation. See the [folder, control and scaling guide](tools/kit/RC1-update.md#using-the-library)
+and [source and licenses](docs/third-party/cartridge-cores.md).
+
 The Systems screen is a left/right console carousel. Press `A` to enter its
 cover browser, use up/down to move through games, and use left/right to switch
 consoles without leaving the cover view. The selected game's cover fills the
 upper portion of the display, with the previous/current/next titles below it.
-Console and logo artwork is bundled for the configured GameBird apps, Super
-Nintendo, Nintendo 64, and PlayStation systems. Custom artwork overrides each
-bundled image independently using:
+The kit draws its own console artwork and labels. Custom artwork overrides
+the defaults independently at these paths.
 
 ```text
 data/system-art/<system-id>-icon.png
 data/system-art/<system-id>-logo.png
 ```
 
-Both are aspect-fitted PNGs with transparency preserved; transparent padding is
-trimmed when fitting system art. Consoles and logos blend directly into the
-full-screen `assets/ui/systemback.png` wallpaper. All menus use this blue theme
-with white labels and brighter blue controls.
-Systems without bundled or custom artwork use a built-in console icon or the
-system name. Nest also uses the bundled GameBird bird. Artwork attribution and
-license terms are in `assets/system-art/SOURCE.md`.
+The shell fits PNGs to the screen, preserves transparency and trims transparent
+padding. Developer builds can also load optional art from the repository.
+Keep the restricted theme out of shipping images. See `assets/system-art/SOURCE.md`.
 
 ### Scraping box art and metadata
 
@@ -448,6 +508,11 @@ at `config/retroarch-autoconfig/linuxraw/GameBird Controls.cfg`. Install it in
 `~/.config/retroarch/autoconfig/linuxraw/` on the handheld so RetroArch recognizes
 the pad and does not fall back to an unconfigured-device warning.
 
+For Nintendo 64 games, the built-in D-pad also moves the analog stick at full
+tilt. Press two directions together to move diagonally. The shell uses your
+saved D-pad layout and keeps any explicit left-stick bindings. External
+controllers keep their own mappings.
+
 Run the automated tests with `ctest --test-dir build --output-on-failure`. On a
 Linux device with `/dev/uinput`, the unplug/replug path also has a root-only
 integration probe:
@@ -464,18 +529,35 @@ Install the protected updater on the console with:
 sudo ./scripts/install-updater.sh
 ```
 
-The **Tools -> System Update** screen checks Raspberry Pi OS packages and the
-`main` branch of `suntank/gamebird-shell`, shows separate availability and a
-progress bar, and installs only after the player presses `A`. The checker runs
-shortly after boot and every six hours. When it finds an update, the shell
-briefly directs the player to the updater screen.
+**Tools -> System Update** shows separate counts for Raspberry Pi OS packages,
+the `main` branch of `suntank/gamebird-shell`, and installed Nest games.
+The shell checks Nest alongside manual checks and when it sees a new operation
+from the system checker shortly after boot and every six hours. Checks can
+trigger an update notice. Installation always requires a button press.
+
+Press **A** to install the available updates. When both system and game updates
+are ready, **Y** installs only the system updates. **X** refreshes an existing
+offer. Use **Nest -> Game updates** to choose individual games or migrate
+legacy games. System Update checks versioned format 1 packages by store slug
+and respects the family filter. A dash in the games count means the check
+hasn't completed successfully.
+
+The shell updates games as the player using Nest's normal verification,
+rollback and save directories. Game-only updates need no reboot. For combined
+updates, games finish before the privileged system installer starts. If a
+game fails, successful installs stay in place and the shell pauses before
+the system step. Retry with **A**, refresh with **X** if a release changed,
+or use **Y** to proceed with the system updates alone.
 
 On an OverlayFS console, installation uses `overlayroot-chroot` to update the
 protected lower root and binds the protected firmware and persistent `/data`
 mounts into that environment. The live read-only arrangement is restored and
 the console reboots after a successful install. Package lists, progress state,
-and logs are kept under `/data/gamebird-update`; they are outside the anonymous
-ROM/config Samba share. Keep power connected throughout an installation.
+and logs are kept under `/data/gamebird-update`. Keep power connected
+throughout an installation. Kit consoles with `/etc/gamebird/kit` require
+a kit-compatible shell installer and omit the noncommercial Pixel TFT artwork.
+The optional Samba configuration requires authentication and exposes only
+the ROM directory. Leave the service disabled on a shipping image.
 
 The checker timer is enabled on both the live and protected roots so it remains
 active after reboot. Progress records include the boot ID; the screen discards

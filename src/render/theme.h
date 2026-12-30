@@ -19,6 +19,10 @@ struct Theme {
   float glint = 1.f;
   float travel = 0.f;
   int previous_index = -1;
+  float cursor = -1.f;
+  int carousel_x = 0;
+  float mascot = 0.f;
+  float celebration = 0.f;
 };
 
 Theme DefaultTheme();

@@ -153,7 +153,7 @@ class Database {
   bool UpsertSystem(const SystemRecord& system);
   bool UpsertGame(const GameRecord& game);
   bool EndIncrementalScan(bool hide_missing);
-  bool ListSystems(std::vector<SystemSummary>& out);
+  bool ListSystems(std::vector<SystemSummary>& out, bool include_hidden = false);
   bool ListGamesBySystem(const std::string& system_id,
                          bool include_hidden,
                          std::vector<GameSummary>& out);
@@ -190,6 +190,7 @@ class Database {
 
   [[nodiscard]] ScanSummary ReadSummary() const;
   [[nodiscard]] bool IsOpen() const;
+  [[nodiscard]] const std::string& Path() const { return db_path_; }
   [[nodiscard]] const std::string& LastError() const;
 
  private:

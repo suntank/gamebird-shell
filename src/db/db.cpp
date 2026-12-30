@@ -491,16 +491,14 @@ bool Database::EndIncrementalScan(const bool hide_missing) {
   return true;
 }
 
-bool Database::ListSystems(std::vector<SystemSummary>& out) {
+bool Database::ListSystems(std::vector<SystemSummary>& out, bool include_hidden) {
   out.clear();
 
   static const std::string kSql =
       "SELECT s.id, s.name, "
-      "COALESCE(SUM(CASE WHEN g.is_present=1 AND g.is_hidden=0 THEN 1 ELSE 0 END), 0), "
-      "COALESCE(SUM(CASE WHEN g.is_present=1 AND g.is_hidden=0 AND g.is_favorite=1 "
-      "THEN 1 ELSE 0 END), 0) "
+      "COUNT(g.id), COALESCE(SUM(g.is_favorite), 0) "
       "FROM systems s "
-      "LEFT JOIN games g ON g.system_id = s.id "
+      "LEFT JOIN games g ON g.system_id=s.id AND g.is_present=1 AND (?1 OR g.is_hidden=0) "
       "GROUP BY s.id, s.name "
       "ORDER BY s.name COLLATE NOCASE;";
 
@@ -510,6 +508,7 @@ bool Database::ListSystems(std::vector<SystemSummary>& out) {
     return false;
   }
 
+  sqlite3_bind_int(stmt.Get(), 1, include_hidden);
   while (sqlite3_step(stmt.Get()) == SQLITE_ROW) {
     const auto* id_txt = sqlite3_column_text(stmt.Get(), 0);
     const auto* name_txt = sqlite3_column_text(stmt.Get(), 1);

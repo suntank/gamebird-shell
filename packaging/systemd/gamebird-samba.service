@@ -1,0 +1,17 @@
+[Unit]
+Description=Game Bird ROM file sharing
+RequiresMountsFor=/data
+After=network.target gamebird-identity.service
+ConditionPathExists=/data/system/gamebird-access/samba.enabled
+
+[Service]
+Type=notify
+RuntimeDirectory=samba
+RuntimeDirectoryMode=0755
+ExecStartPre=/usr/local/lib/gamebird/gamebird-access samba prepare
+ExecStart=/usr/sbin/smbd --foreground --no-process-group --configfile=/etc/gamebird/smb.conf
+TimeoutStartSec=15
+TimeoutStopSec=5
+
+[Install]
+WantedBy=multi-user.target

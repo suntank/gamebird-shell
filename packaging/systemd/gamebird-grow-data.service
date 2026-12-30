@@ -1,0 +1,19 @@
+[Unit]
+Description=Save the Game Bird machine ID and expand the game library on first boot
+RequiresMountsFor=/data
+After=local-fs.target systemd-machine-id-commit.service
+Before=gamebird-update.service
+ConditionPathIsMountPoint=/data
+ConditionPathIsReadWrite=/data
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/gamebird/gamebird-grow-data
+TimeoutStartSec=infinity
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

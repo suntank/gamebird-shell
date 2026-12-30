@@ -86,6 +86,8 @@ const char* ScreenName(const Screen screen) {
     case Screen::SystemMenu: return "SYSTEM MENU";
     case Screen::Details:
       return "DETAILS";
+    case Screen::Setup: return "SETUP";
+    case Screen::NetworkAccess: return "NETWORK ACCESS";
     case Screen::Settings:
       return "SETTINGS";
     case Screen::ScrapeProgress:

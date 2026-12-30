@@ -24,6 +24,16 @@ int main() {
                  launch.info.rom_path, "--appendconfig=extra.cfg"};
   const auto saves = ContinueDirectory(db, launch);
   std::string error, status;
+  for (const char* id : {"gb", "gbc", "gba", "genesis", "nes"}) {
+    auto cart = launch;
+    cart.info.system_id = id;
+    PlaySession session;
+    auto argv = cart.argv;
+    Expect(session.Prepare(db, cart, PlayMode::Fresh, argv, error), "prepare cartridge save");
+    const auto target = dir / "saves" / id;
+    Expect(fs::is_directory(target) && Read(ExtractAppendConfigs(argv).back()).find(target.string()) != std::string::npos,
+           "different cartridge systems keep separate save directories");
+  }
   Expect(!HasContinueSave(db, launch), "new game has no resume option");
   {
     PlaySession session; auto argv = launch.argv;

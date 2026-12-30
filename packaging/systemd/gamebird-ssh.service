@@ -1,0 +1,19 @@
+[Unit]
+Description=Game Bird owner SSH login
+RequiresMountsFor=/data
+After=network.target gamebird-identity.service
+ConditionPathExists=/data/system/gamebird-access/ssh.enabled
+
+[Service]
+Type=notify
+RuntimeDirectory=sshd
+# Only this service sees the generated login. Never edit the host shadow file.
+BindReadOnlyPaths=/data/system/gamebird-access/ssh.enabled:/etc/shadow
+ExecStartPre=/usr/local/lib/gamebird/gamebird-access ssh prepare
+ExecStartPre=/usr/sbin/sshd -t -f /etc/gamebird/sshd_config
+ExecStart=/usr/sbin/sshd -D -e -f /etc/gamebird/sshd_config
+TimeoutStartSec=15
+TimeoutStopSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,29 @@
+#!/bin/sh
+# PID 1 reads machine-id before fstab. Restore a previously generated ID to
+# the RAM overlay, leaving the empty factory file untouched on the lower root.
+case "$1" in
+  prereqs) echo overlayroot; exit 0 ;;
+esac
+
+set -eu
+device=/dev/mmcblk0p3
+uuid=c4cec087-bbc2-4864-9c06-52f4dd17c0a9
+target="${rootmnt:?}/etc/machine-id"
+work=/run/gamebird-identity
+
+[ -f "$target" ] && [ ! -L "$target" ] && [ ! -s "$target" ] || exit 0
+[ "$(findmnt -n -M "$rootmnt" -o FSTYPE)" = overlay ] || exit 0
+[ -b "$device" ] && [ "$(blkid -s UUID -o value "$device")" = "$uuid" ] || exit 0
+
+# Only read here. systemd checks and mounts /data normally after switch_root
+# and gamebird-grow-data saves PID 1's random ID on the first boot.
+mkdir -m 0700 "$work"
+mount -t ext4 -o ro,nodev,nosuid,noexec "$device" "$work" || exit 0
+trap 'umount "$work" && rmdir "$work"' EXIT
+file="$work/system/machine-id"
+[ ! -L "$work/system" ] && [ ! -L "$file" ] && [ -f "$file" ] || exit 0
+[ "$(stat -c '%u:%a:%s' "$file")" = 0:600:33 ] || exit 0
+value=$(cat "$file")
+printf '%s\n' "$value" | grep -Eq '^[0-9a-f]{32}$' || exit 0
+[ "$value" != 00000000000000000000000000000000 ] || exit 0
+printf '%s\n' "$value" > "$target"

@@ -6,6 +6,7 @@
 #include <thread>
 #include <SDL2/SDL.h>
 #include "render/image_cache.h"
+#include "nest_zip_fixture.h"
 #include <unistd.h>
 
 namespace {
@@ -164,6 +165,30 @@ fi
     setenv("PATH", old_path.c_str(), 1);
   }
   {
+    const std::string pad = "GameBird Controls";
+    const auto defaults = gb::core::BuildRetroArchInputConfig(
+        pad, RetroArchBindings(nullptr, pad, "n64"));
+    Expect(defaults.find("input_player1_l_y_minus_btn = \"8\"") != std::string::npos &&
+           defaults.find("input_player1_l_y_plus_btn = \"9\"") != std::string::npos &&
+           defaults.find("input_player1_l_x_minus_btn = \"10\"") != std::string::npos &&
+           defaults.find("input_player1_l_x_plus_btn = \"11\"") != std::string::npos,
+           "N64 uses GamePi13 D-pad buttons for the stick without a saved profile");
+    InputProfile profile;
+    profile.retroarch_bindings[ButtonIndex(Button::Up)] = "btn:9";
+    profile.retroarch_bindings[ButtonIndex(Button::LeftStickRight)] = "btn:2";
+    const auto custom = gb::core::BuildRetroArchInputConfig(
+        pad, RetroArchBindings(&profile, pad, "n64"));
+    Expect(custom.find("input_player1_up_btn = \"9\"") != std::string::npos &&
+           custom.find("input_player1_l_y_minus_btn = \"9\"") != std::string::npos &&
+           custom.find("input_player1_l_x_plus_btn = \"2\"") != std::string::npos &&
+           custom.find("input_player1_l_x_plus_btn = \"11\"") == std::string::npos,
+           "N64 mirrors remapped directions and keeps explicit stick bindings");
+    Expect(RetroArchBindings(&profile, pad, "snes").size() == 2 &&
+           RetroArchBindings(&profile, pad, "").size() == 2 &&
+           RetroArchBindings(nullptr, "External Pad", "n64").empty(),
+           "stick fallback stays out of other systems, saved profiles and external pads");
+  }
+  {
     const auto wifi = ParseWifiConnection(
         "GENERAL.STATE:100 (connected)\nGENERAL.CONNECTION:Home\\:WiFi\n"
         "GENERAL.IP4-CONNECTIVITY:2 (portal)\nIP4.ADDRESS[1]:192.168.100.200/24\n");
@@ -183,6 +208,43 @@ fi
     const auto stdin_capture = gb::platform::RunProcessCapture({"/bin/cat"}, "aB<'\\$>\n");
     Expect(stdin_capture.process.exit_code == 0 && stdin_capture.output == "aB<'\\$>\n",
            "connecting tools can receive literal password text through stdin");
+  }
+  {
+    LibraryState wifi;
+    gb::ui::UIState screen;
+    auto push = [&](Button b) { HandleButton(b, screen, wifi, db, args); };
+    wifi.setup.Open(dir / "pending-net");
+    screen.screen = Screen::Setup;
+    push(Button::A);
+    push(Button::A);
+    std::promise<std::pair<WifiState, std::string>> refresh;
+    wifi.wifi_work = refresh.get_future();
+    WifiState first_refresh;
+    first_refresh.pending_wifi_action = PendingWifiAction::RefreshStatus;
+    first_refresh.wifi_last_status_ms = gb::core::NowMs();
+    refresh.set_value({first_refresh, {}});
+    PollWifi(wifi, screen);
+    Expect(wifi.wifi_selected == 2 && wifi.status == "Choose your wireless region",
+           "first setup highlights the country selector without forcing a network connection");
+    wifi.wifi_selected = 0;
+    wifi.pending_wifi_action = PendingWifiAction::None;
+    wifi.wifi_view = gb::ui::screens::WifiView::Networks;
+    wifi.wifi_networks = {{"One", "", 90, WifiSecurity::Password}, {"Two", "", 70, WifiSecurity::Password}};
+    push(Button::Down); push(Button::A); push(Button::Left); push(Button::A); push(Button::B);
+    Expect(wifi.wifi_selected == 1 && wifi.wifi_password.empty(),
+           "leaving password entry restores selected SSID");
+    push(Button::A); push(Button::Down); push(Button::A); push(Button::X);
+    Expect(wifi.wifi_selected == 1 && wifi.pending_wifi_action == PendingWifiAction::Connect,
+           "failed join can retry the same network");
+    std::promise<std::pair<WifiState, std::string>> joining;
+    wifi.wifi_work = joining.get_future();
+    wifi.pending_wifi_action = PendingWifiAction::None;
+    PollWifi(wifi, screen);
+    push(Button::B); push(Button::B);
+    Expect(screen.screen == Screen::Setup && wifi.wifi_password.empty(), "can leave during a slow join");
+    joining.set_value({WifiState{}, "late status"});
+    PollWifi(wifi, screen);
+    Expect(wifi.status.empty() && !wifi.wifi_work.valid(), "late join cannot overwrite setup");
   }
   auto update_status = [](const std::string& fields) {
     std::istringstream input(fields);
@@ -258,6 +320,32 @@ fi
   lib.db_ready = true;
   lib.settings.show_diagnostics = false;
   LoadSystems(db, lib);
+  Expect(lib.systems.size() == 1 && lib.systems.front().id == "snes", "empty systems stay off the carousel");
+  {
+    const auto rom = dir / "demo.gb";
+    std::ofstream(rom) << "rom";
+    Expect(db.UpsertGame({.system_id="gb", .library_root=dir.string(), .path=rom.string(),
+        .filename="demo.gb", .title="Demo", .sort_title="demo", .size_bytes=3}), "add first GB game");
+    LoadSystems(db, lib);
+    Expect(lib.systems.size() == 2 && lib.systems[lib.system_selected].id == "snes",
+           "first GB game adds its system without moving the selection");
+    std::vector<gb::db::GameSummary> games;
+    bool hidden = false;
+    Expect(db.ListGamesBySystem("gb", false, games) && games.size() == 1 &&
+           db.ToggleGameHidden(games.front().id, hidden) && hidden, "hide the only GB game");
+    LoadSystems(db, lib);
+    Expect(lib.systems.size() == 1 && lib.system_selected == 0, "empty hidden system disappears");
+    lib.settings.show_hidden_games = true;
+    LoadSystems(db, lib);
+    Expect(lib.systems.size() == 2 && lib.systems.front().game_count == 1,
+           "show hidden restores system and count");
+    lib.settings.show_hidden_games = false;
+    Expect(!games.empty() && db.ToggleGameHidden(games.front().id, hidden) && !hidden, "unhide GB game");
+    LoadSystems(db, lib);
+    Expect(CoreMatchesSystem("gbc", "mgba_libretro.so") &&
+           CoreMatchesSystem("genesis", "clownmdemu_libretro.so") &&
+           !CoreMatchesSystem("nes", "bsnes_mercury_performance_libretro.so"), "filter core choices");
+  }
   lib.system_artwork_dir = (dir / "system-art").string();
   auto cards = BuildSystemCards(lib);
   Expect(cards.size() == lib.systems.size(), "bundled art does not add systems");
@@ -342,7 +430,7 @@ fi
       }, [](const gb::render::Surface240&) {},
       [](int, std::string&) { return 0; }, [](std::string&) { return 0; },
       nullptr, db, menus, args);
-    Expect(menus.settings_selected == 6 && !menus.settings.menu_animations &&
+    Expect(menus.settings_selected == 7 && !menus.settings.menu_animations &&
            !menus.settings.menu_sounds, "rapid navigation reaches the correct independent toggle");
   }
   {
@@ -454,6 +542,88 @@ fi
       << "\",\"cdn_base_url\":\"file://" << dir.string()
       << "\",\"legacy_data_dir\":\"" << (dir / "legacy-store").string() << "\"}";
   std::ofstream(fs::path(args.systems_dir) / "apps.json") << R"({"id":"apps","name":"GAMEBIRD","rom_extensions":[".gbgame"],"launch_type":"exec","launch_template":"{rom_path}"})";
+  {
+    // First boot on the handheld and a second boot with the same writable data.
+    Args device = args;
+    device.presenter = "fbdev";
+    device.db_path = (dir / "handheld/catalog.db").string();
+    fs::create_directories(dir / "handheld");
+    for (const bool first : {true, false}) {
+      LibraryState boot;
+      boot.settings.menu_sounds = false;
+      int frames = 0;
+      RunUiLoop([&](gb::platform::InputFrame& input, int) {
+          if (++frames == 1) {
+            Expect(boot.setup.Active() == first, "only the first handheld boot enters setup");
+            if (first) input.pressed = {Button::B};
+          } else input.quit_requested = true;
+          return true;
+        }, [](const gb::render::Surface240&) {}, [](int, std::string&) { return 0; },
+        [](std::string&) { return 0; }, nullptr, db, boot, device);
+      Expect(!boot.setup.Active(), "skip returns to shell");
+    }
+    LibraryState owner;
+    auto menu = gb::ui::UIState{};
+    menu.show_diagnostics = false;
+    menu.screen = Screen::Settings;
+    auto push = [&](Button b) { HandleButton(b, menu, owner, db, device); };
+    const auto settings = BuildSettingsRows(owner);
+    owner.settings_selected = std::find(settings.begin(), settings.end(), "First-time setup") - settings.begin();
+    SavePreview(previews, "13-setup-settings", menu, owner);
+    push(Button::A);
+    Expect(menu.screen == Screen::Setup && owner.setup.Replaying(), "settings reopens setup");
+    push(Button::A);
+    push(Button::A);
+    Expect(menu.screen == Screen::Wifi && owner.pending_wifi_action == PendingWifiAction::RefreshStatus,
+           "setup opens normal Wi-Fi controls");
+    owner.wifi_connection.connected = true;
+    push(Button::B);
+    Expect(menu.screen == Screen::Setup && owner.pending_wifi_action == PendingWifiAction::None,
+           "Wi-Fi returns to setup and clears pending work");
+    push(Button::A);
+    push(Button::Down); push(Button::A);
+    push(Button::Down); push(Button::A);
+    push(Button::A);
+    Expect(menu.screen == Screen::Nest && owner.nest, "setup opens Nest parental controls");
+    const auto drain = [&] {
+      for (int n = 0; n < 2000 && owner.nest->Busy(); ++n) {
+        PollNest(db, owner, menu, device);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      Expect(!owner.nest->Busy(), "PIN worker finishes offline");
+    };
+    drain();
+    SavePreview(previews, "14-setup-filter", menu, owner);
+    push(Button::A);
+    push(Button::B);
+    push(Button::A);
+    push(Button::Up); push(Button::A);
+    push(Button::Up); push(Button::A);
+    drain();
+    Expect(owner.nest->FamilyFilterEnabled(), "setting and confirming a PIN works in setup");
+    push(Button::Start);
+    Expect(menu.screen == Screen::Setup, "family shortcut routes back without showing catalog");
+    drain();
+    push(Button::A); push(Button::A);
+    Expect(menu.screen == Screen::Settings && !owner.setup.Active(), "manual setup finishes in settings");
+    push(Button::A); push(Button::B);
+    gb::nest::Service locked(NestConfig(device));
+    Expect(locked.ParentalLocked() && locked.VerifyPin("1000"), "replay preserves and relocks PIN");
+    menu.screen = Screen::Tools;
+    const auto tools = BuildToolsRows(owner);
+    owner.tools_selected = std::find(tools.begin(), tools.end(), "Network Access") - tools.begin();
+    SavePreview(previews, "15-tools-access", menu, owner);
+    push(Button::A);
+    Expect(menu.screen == Screen::NetworkAccess, "Tools opens sharing panel");
+    push(Button::B);
+    Expect(menu.screen == Screen::Tools, "Back leaves panel during initial status check");
+    owner.tools_selected = 0;
+    push(Button::Up);
+    Expect(owner.tools_selected == static_cast<int>(tools.size()) - 1, "tools wraps to console exit");
+    push(Button::A);
+    Expect(owner.tools_exit_confirm && menu.running, "console exit still needs confirmation");
+    push(Button::B);
+  }
   fs::create_directories(nest / "games/test-game");
   std::ofstream(nest / "games/test-game/game.json") << R"({"format_version":1,"runtime":"python3","entrypoint":"main.py"})";
   std::ofstream(nest / "games/test-game/main.py") << "print('fixture')\n";
@@ -509,6 +679,122 @@ fi
   press(Button::B);
   Expect(ui.screen == Screen::Home && ui.running && lib.pending_launch_game_id == 0, "B returns from Nest to shell without launching or exiting");
   lib.nest.reset();
+  {
+    LibraryState updater;
+    updater.db_ready = true;
+    gb::ui::UIState screen;
+    screen.show_diagnostics = false;
+    screen.screen = Screen::Home;
+    const auto server = dir / "api";
+    fs::create_directories(server / "game");
+    const auto package = nest_fixture::Zip({
+        {"game.json", R"({"format_version":1,"runtime":"python3","entrypoint":"main.py"})"},
+        {"main.py", "print('new release')"}});
+    std::ofstream(dir / "release.zip", std::ios::binary) << package;
+    auto release = [&](const std::string& version, const std::string& slug) {
+      std::ofstream(server / "catalog")
+          << R"({"games":[{"id":"new-game","title":"Uninstalled","version":"9.0"},)"
+          << R"({"id":"123","slug":"test-game","title":"Test Game!","version":")" << version << R"("}]})";
+      std::ofstream(server / "game/test-game")
+          << R"({"id":"123","slug":")" << slug << R"(","title":"Test Game!","version":")" << version
+          << R"(","download":{"version":")" << version << R"(","path":"release.zip","size_bytes":)"
+          << package.size() << R"(,"sha256":")" << nest_fixture::Hash(package) << R"("}})";
+    };
+    auto finish_games = [&] {
+      for (int i = 0; i < 2000 && updater.game_updates.task != GameUpdates::Task::Idle; ++i) {
+        PollNest(db, updater, screen, args);
+        PollGameUpdates(updater, screen, args);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      Expect(updater.game_updates.task == GameUpdates::Task::Idle, "Nest update job completed");
+    };
+    release("2.0", "test-game");
+    const auto scheduled = update_status("phase=CURRENT\noperation_id=timer-1\n");
+    ApplyUpdateStatus(updater, scheduled);
+    finish_games();
+    Expect(updater.game_updates.offers.size() == 1 && updater.update_notice_announced &&
+        BuildToolsRows(updater)[8].find("READY") != std::string::npos,
+        "timer check announces installed game updates even with a current system");
+    ApplyUpdateStatus(updater, scheduled);
+    Expect(!UpdaterBusy(updater) && updater.nest->Installed().at("test-game").installed_version == "1.0.0",
+        "status polls neither repeat checks nor install without approval");
+    screen.screen = Screen::Update;
+    SavePreview(previews, "13-games-ready", screen, updater);
+    HandleButton(Button::A, screen, updater, db, args);
+    HandleButton(Button::B, screen, updater, db, args);
+    Expect(UpdaterBusy(updater) && screen.screen == Screen::Update, "cannot leave during a package replacement");
+    finish_games();
+    Expect(updater.game_updates.installed == 1 && !UpdatesAvailable(updater) &&
+        updater.nest->Installed().at("test-game").installed_version == "2.0" &&
+        !updater.update_action_pending && !updater.update_start_result.valid(),
+        "game-only install commits without a privileged update or restart");
+    SavePreview(previews, "14-games-updated", screen, updater);
+
+    release("3.0", "wrong-game");
+    ApplyUpdateStatus(updater, update_status("phase=UPDATE AVAILABLE\noperation_id=timer-2\nos_updates=4\nshell_update=1\n"));
+    finish_games();
+    SavePreview(previews, "15-mixed-ready", screen, updater);
+    HandleButton(Button::A, screen, updater, db, args);
+    finish_games();
+    Expect(!updater.game_updates.error.empty() && !updater.update_action_pending &&
+        updater.game_updates.offers.size() == 1 && !fs::exists(nest / "games/wrong-game"),
+        "mismatched manifest leaves game retryable and holds the rebooting service");
+    release("3.0", "test-game");
+    HandleButton(Button::A, screen, updater, db, args);
+    Expect(!updater.update_action_pending, "system install waits for game updates");
+    finish_games();
+    Expect(updater.nest->Installed().at("test-game").installed_version == "3.0" &&
+        updater.update_action_pending && updater.update_action_install,
+        "combined update hands off to system service after game commit");
+  }
+  {
+    // The menu, Continue lookup and helper must agree on the automatic profile.
+    const auto cores = dir / ".config/retroarch/cores";
+    fs::create_directories(cores);
+    const auto stock = cores / "mupen64plus_libretro.so";
+    const auto fast = cores / gb::core::kN64FastCore;
+    const auto spi = cores / gb::core::kN64SpiLibrary;
+    for (const auto& file : {stock, fast, spi}) std::ofstream(file) << "fixture";
+    setenv("HOME", dir.c_str(), 1);
+    for (const auto* variable : {"GAMEBIRD_N64_FAST_ROM", "GAMEBIRD_N64_FAST_CORE", "GAMEBIRD_N64_SPI"})
+      unsetenv(variable);
+    const auto rom = dir / "fixture.z64";
+    std::string header(64, '\0');
+    header.replace(0, 4, "\x80\x37\x12\x40");
+    header.replace(16, 8, "\xfd\xa2\x45\xd2\xa7\x4a\x3d\x47");
+    header[62] = 'E';
+    std::ofstream(rom, std::ios::binary) << header;
+    Expect(db.UpsertSystem({"n64", "N64", ".z64", "retroarch",
+                             "/bin/true -L " + stock.string() + " {rom_path}"}) &&
+           db.UpsertGame({.system_id="n64", .library_root=dir.string(), .path=rom.string(),
+                          .filename="fixture.z64", .title="Test", .sort_title="test", .size_bytes=64}),
+           "N64 profile fixture added");
+    std::vector<gb::db::GameSummary> games;
+    if (db.ListGamesBySystem("n64", false, games) && games.size() == 1) {
+      const int id = games.front().id;
+      Expect(gb::core::ResolveEffectiveLaunch(db, id, effective, error) &&
+             gb::core::SelectN64FastMode(args.db_path, effective), "resolve default Fast Mode");
+      const auto directory = gb::core::ContinueDirectory(args.db_path, effective);
+      fs::create_directories(directory);
+      std::ofstream(directory / "current.auto") << "fast save";
+      OpenGameMenu(db, ui, lib, args, id);
+      Expect(lib.can_resume && OpenLaunchOptionsForGame(db, ui, lib) &&
+             lib.launch_options_effective_core == "N64 Fast Mode" &&
+             lib.launch_options_effective_warning.empty(), "Fast Mode displayed and resumable by default");
+      const auto& choices = lib.launch_options_core_paths;
+      Expect(choices.size() > 1 && choices[1] == stock &&
+             std::find(choices.begin(), choices.end(), spi.string()) == choices.end() &&
+             std::find(choices.begin(), choices.end(), fast.string()) == choices.end(),
+             "internal Fast Mode libraries stay out of core choices");
+      lib.launch_options_core_selected = 1;
+      Expect(SaveLaunchOptions(db, lib) && lib.launch_options_effective_core == stock.filename(),
+             "stock core can be pinned");
+      RefreshGameMenu(db, lib, args);
+      Expect(!lib.can_resume, "stock core cannot load Fast Mode saves");
+    } else {
+      Expect(false, "N64 profile fixture visible");
+    }
+  }
   db.Close(); fs::remove_all(dir);
   return failures ? 1 : 0;
 }

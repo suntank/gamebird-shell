@@ -1,0 +1,7 @@
+# Only the UI operations. The boot-time prepare action is reserved to systemd.
+gamebird ALL=(root) NOPASSWD: /usr/local/lib/gamebird/gamebird-access samba status, \
+    /usr/local/lib/gamebird/gamebird-access samba disable, \
+    /usr/local/lib/gamebird/gamebird-access ssh status, \
+    /usr/local/lib/gamebird/gamebird-access ssh disable
+gamebird ALL=(root) NOPASSWD: NOLOG_INPUT: /usr/local/lib/gamebird/gamebird-access samba enable, \
+    /usr/local/lib/gamebird/gamebird-access ssh enable

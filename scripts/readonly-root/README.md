@@ -13,8 +13,10 @@ initramfs instead of guessing when the layout differs.
 
 After the first verified boot, `stage2-persistent-data.sh` mounts the new
 partition at `/data`, migrates GameBird/RetroArch data and selected hardware
-settings, and installs bind mounts. It also makes the journal volatile to limit
-RAM-overlay growth.
+settings, and installs bind mounts. These include the systemd-timesyncd clock
+file so offline boots can start from the last synchronized time. A network
+connection is still needed to account for time spent powered off. It also
+makes the journal volatile to limit RAM-overlay growth.
 
 Only after both stages and their mounts have been verified, run the third-stage
 script. It uses Raspberry Pi OS's official overlay command, adds `recurse=0` so

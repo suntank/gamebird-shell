@@ -42,6 +42,8 @@ class Surface240 {
   [[nodiscard]] std::uint16_t* Pixels();
 
   void Clear(std::uint16_t color);
+  // Limit row drawing to a viewport while a list scrolls between items.
+  void ClipRows(int first = 0, int end = kSurfaceHeight);
   void FillRect(int x, int y, int w, int h, std::uint16_t color);
   void StrokeRect(int x, int y, int w, int h, std::uint16_t color);
   void BlitScaled(const std::uint16_t* source,
@@ -59,6 +61,8 @@ class Surface240 {
  private:
   void MarkDirty(int x, int y, int w, int h);
 
+  int first_row_ = 0;
+  int end_row_ = kSurfaceHeight;
   std::vector<std::uint16_t> pixels_;
   std::vector<Rect> dirty_rects_;
 };

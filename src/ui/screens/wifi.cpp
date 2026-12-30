@@ -85,7 +85,7 @@ void DrawWifi(render::Surface240& surface,
               int selected,
               const std::string& password_or_country,
               const int keyboard_page,
-              const std::string& status) {
+              const std::string& status, bool setup) {
   if (view == WifiView::Overview) {
     Header(surface, theme, "WI-FI");
     surface.FillRect(16, 42, 208, 62, theme.bg);
@@ -111,7 +111,7 @@ void DrawWifi(render::Surface240& surface,
     };
     widgets::DrawList(surface, 16, 110, 208, 84, 28, rows, selected, theme);
     if (!status.empty()) widgets::DrawContentText(surface, 16, 196, Fit(status, 34), theme.text_dim, 1);
-    widgets::DrawMenuFooter(surface, theme, "A:SELECT X:REFRESH B:TOOLS");
+    widgets::DrawMenuFooter(surface, theme, setup ? "A:SELECT X:REFRESH B:SETUP" : "A:SELECT X:REFRESH B:TOOLS");
     return;
   }
 
@@ -121,18 +121,16 @@ void DrawWifi(render::Surface240& surface,
     if (networks.empty()) {
       widgets::DrawContentText(surface, 16, 90, "NO NETWORKS FOUND", theme.text_dim, 1);
     }
-    const int first = std::max(0, selected - 4);
-    for (int row = 0; row < 7 && first + row < static_cast<int>(networks.size()); ++row)
-      surface.FillRect(16, 44 + row * 22, 208, 19, theme.panel);
-    if (selected >= 0 && selected < static_cast<int>(networks.size())) {
-      const int offset = std::max(0, theme.previous_index - 4) == first ?
-          widgets::SelectionOffset(theme, selected, first, 22) : 0;
-      widgets::DrawSelection(surface, theme, {16, 44 + (selected - first) * 22 + offset, 208, 19});
-    }
-    for (int row = 0; row < 7 && first + row < static_cast<int>(networks.size()); ++row) {
-      const int i = first + row;
+    const auto window = widgets::ScrollingList(theme, selected, networks.size(), 7, 22, 4);
+    surface.ClipRows(44, 198);
+    for (int row = 0; row < window.rows; ++row)
+      surface.FillRect(16, 44 + row * 22 - window.shift, 208, 19, theme.panel);
+    if (selected >= 0 && selected < static_cast<int>(networks.size()))
+      widgets::DrawSelection(surface, theme, {16, 44 + window.highlight, 208, 19});
+    for (int row = 0; row < window.rows; ++row) {
+      const int i = window.first + row;
       const auto& network = networks[static_cast<std::size_t>(i)];
-      const int y = 44 + row * 22;
+      const int y = 44 + row * 22 - window.shift;
       widgets::DrawContentText(surface, 22, y + 5, network.active ? "*" : " ",
                         theme.text, 1);
       widgets::DrawContentText(surface, 32, y + 5, Fit(network.ssid, 22),
@@ -140,6 +138,7 @@ void DrawWifi(render::Surface240& surface,
       if (network.secured) widgets::DrawContentText(surface, 172, y + 5, "LOCK", theme.text_dim, 1);
       Signal(surface, 199, y + 2, network.signal, theme);
     }
+    surface.ClipRows();
     if (!status.empty()) widgets::DrawContentText(surface, 16, 198, Fit(status, 34), theme.text_dim, 1);
     return;
   }

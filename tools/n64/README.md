@@ -1,4 +1,4 @@
-# Experimental N64 Fast Mode
+# N64 Fast Mode
 
 [Pi results and verified launch path](results.md) · [Measured runs](runs.csv)
 
@@ -7,25 +7,32 @@ Extreme-G comparison, Mario Kart regression check and repeatable commands.
 The [scripted Extreme-G race](race.md) starts a single-player event with
 opponents and measures speed and audio after the countdown.
 
-Keep using normal play by default. The experimental core batches GLideN64
-draw calls for **Extreme-G US rev 0** on the Game Bird GLES2 path. It also
-moves some shader work to startup on subsequent boots of the selected game.
-For **Super Smash Bros. US rev 0** use the [SPI presenter](#smash-on-the-built-in-panel)
-with the installed core. Some audio underruns remain. Leave Mario Kart on
-the normal launch path. The standalone candidate is benchmark-only.
+The shell and `gblaunch` automatically select Fast Mode from the cartridge
+header on uncompressed big-endian US revision 0 images. Install the matching
+ARM build beside the original `mupen64plus_libretro.so` in the RetroArch cores
+directory. Each profile works independently.
+
+| Game | Required file | Optimization |
+| --- | --- | --- |
+| Extreme-G | `mupen64plus_gbfast_libretro.so` | GLideN64 GLES2 draw batching and shader prewarming |
+| Super Smash Bros. | `gamebird_n64_spi.so` | [SPI presenter](#smash-on-the-built-in-panel) with the original core |
+
+Other games, archives, unrecognized revisions and missing profiles retain
+the normal configuration. Some audio underruns remain in both tested games.
+The standalone candidate is benchmark-only.
 
 ## Use or undo
 
-Build the branch's launcher (`cmake -S . -B build && cmake --build build -j2`).
-For Extreme-G, build a separate release core as below. No install step is required. From the
-Game Bird project directory on a console with the display free, set `ID` to the
-game's numeric catalog ID and check the effective core first.
+Build the launcher (`cmake -S . -B build && cmake --build build -j2`).
+For Extreme-G, [build the release core](#prepare-separate-arm-builds) and install
+it with the profile filename. Use the original core's directory if it differs
+from the example. Set `ID` to the game's numeric catalog ID to check the
+selection and run from a console with the display free.
 
 ```bash
-unset GAMEBIRD_N64_SPI
-export GAMEBIRD_N64_FAST_CORE="$work/release/mupen64plus_libretro.so"
-./build/gblaunch --db ./data/catalog.db --game-id "$ID" --n64-fast --show-effective --dry-run
-./build/gblaunch --db ./data/catalog.db --game-id "$ID" --n64-fast --fresh
+install -m 755 "$work/release/mupen64plus_libretro.so" ~/.config/retroarch/cores/mupen64plus_gbfast_libretro.so
+./build/gblaunch --db ./data/catalog.db --game-id "$ID" --show-effective --dry-run
+./build/gblaunch --db ./data/catalog.db --game-id "$ID" --fresh
 ```
 
 For the big-endian Extreme-G US rev 0 cartridge only, prefix the Fast
@@ -34,17 +41,20 @@ buffer. This leaves the sample rate, resampling and sync settings alone.
 The extra 48 ms of queue capacity can delay sound and does not eliminate
 every race dropout. Omit the variable to keep the normal 96 ms setting.
 
-For the branch's menu and helper together, instead set
-`GAMEBIRD_N64_FAST_ROM` to **one exact** `games.path` string in their environment
-for that session. Continue follows the selected core. The optional default
-core location is `mupen64plus_gbfast_libretro.so` beside the original.
-An unavailable file, unsupported template or explicit core override keeps the
-normal launch. A load failure after exec returns to the menu without retrying.
-Use trusted, matching ARM builds. The file check cannot verify ABI compatibility.
+To return to normal play, explicitly choose `mupen64plus_libretro.so` in the
+game's or system's **Launch options** and save the override. Clear the core
+override to restore automatic selection. A load failure after exec returns to
+the menu without retrying. Use trusted, matching ARM builds. The file check
+cannot verify ABI compatibility.
 
-Omit `--n64-fast` and `unset GAMEBIRD_N64_FAST_ROM GAMEBIRD_N64_FAST_CORE GAMEBIRD_N64_SPI`
-before starting the next session to revert. No catalog setting changes.
-The experimental core starts with independent SRAM, manual slots, Continue and
+For development, `--n64-fast` requests Fast Mode for an individual launch.
+Setting `GAMEBIRD_N64_FAST_ROM` to one exact `games.path` in the shell and
+helper environment limits Fast Mode to that path. Both methods can request
+the patched core on untested cartridges. Set `GAMEBIRD_N64_FAST_CORE` to
+test a different release build or `GAMEBIRD_N64_SPI` to test only a custom
+Smash presenter. Unset the variables after testing.
+
+The patched core starts with independent SRAM, manual slots, Continue and
 `combiner.keys` in the existing per-game/core Continue tree. Changing the core
 file identity also changes that directory. No automatic save migration.
 For isolated checks use the runner below, since a normal play session updates
@@ -61,9 +71,9 @@ colons. Set `ID` to the catalog ID for Smash.
 work=$(mktemp -d)
 cc -shared -fPIC -O3 -Wall -Wextra -Werror -I/usr/include/libdrm \
    tools/n64/spi.c -o "$work/spi.so" -ldl -lgbm -ldrm -pthread
-export GAMEBIRD_N64_SPI="$work/spi.so"
-./build/gblaunch --db ./data/catalog.db --game-id "$ID" --n64-fast --show-effective --dry-run
-./build/gblaunch --db ./data/catalog.db --game-id "$ID" --n64-fast --fresh
+install -m 755 "$work/spi.so" ~/.config/retroarch/cores/gamebird_n64_spi.so
+./build/gblaunch --db ./data/catalog.db --game-id "$ID" --show-effective --dry-run
+./build/gblaunch --db ./data/catalog.db --game-id "$ID" --fresh
 ```
 
 Only the Fast launch of the matching header gets the library in the emulator
@@ -72,9 +82,8 @@ different cartridge bypasses this option. The presenter requires a 240×240
 XRGB8888 GBM surface, the SPI panel driver and an atomic primary plane with
 `FB_DAMAGE_CLIPS`. Unsupported paths keep regular page flips. Smash Fast
 uses its own SRAM and Continue directory even though the core stays the
-same. It never uses the Extreme-G shader cache. To revert, omit the flag
-and unset `GAMEBIRD_N64_SPI` and `GAMEBIRD_N64_FAST_ROM`. No boot, SPI clock
-or driver changes are required.
+same. It never uses the Extreme-G shader cache. No boot, SPI clock or driver
+changes are required.
 
 ## Prepare separate ARM builds
 

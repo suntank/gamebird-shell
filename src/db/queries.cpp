@@ -210,6 +210,9 @@ std::string DetectSystemId(const std::filesystem::path& root,
   std::error_code ec;
   const auto rel = std::filesystem::relative(file, root, ec);
   if (!ec && !rel.empty()) {
+    for (const auto& part : rel) {
+      if (part.string().starts_with(".")) return {};
+    }
     const auto first = (*rel.begin()).string();
     const auto* system = FindSystemById(systems, first);
     if (system != nullptr) {
@@ -344,9 +347,11 @@ bool RunIncrementalScan(Database& db, const ScanConfig& config, ScanStats& stats
     }
 
     for (const auto& ext : sys.rom_extensions) {
-      if (!ext.empty() && !extension_to_system.count(ext)) {
-        extension_to_system.emplace(ext, sys.id);
-      }
+      if (ext.empty()) continue;
+      // A loose archive or .bin in the ROM share is ambiguous. Never guess
+      // based on JSON filename order or execute a cartridge as an app.
+      auto [match, added] = extension_to_system.emplace(ext, sys.id);
+      if (!added && match->second != sys.id) match->second.clear();
     }
   }
 
@@ -448,20 +453,23 @@ bool RunIncrementalScan(Database& db, const ScanConfig& config, ScanStats& stats
             break;
           }
 
-          std::string title;
-          if (system_id == "apps" && ToLower(file_path.extension().string()) == ".gbgame")
-            title = NestLauncherTitle(file_path);
-          if (title.empty()) title = NormalizeTitle(file_path.stem().string());
-          GameRecord game{};
-          game.system_id = system_id;
-          game.library_root = result.state.root_path;
-          game.path = file_path.string();
-          game.filename = file_path.filename().string();
-          game.title = title.empty() ? game.filename : title;
-          game.sort_title = ToLower(game.title);
-          game.size_bytes = size;
-          game.mtime = LastWriteSeconds(file_path);
-          result.games.push_back(std::move(game));
+          // An empty placeholder cannot be launched while a copy is starting.
+          if (size > 0 || system_id == "apps") {
+            std::string title;
+            if (system_id == "apps" && ToLower(file_path.extension().string()) == ".gbgame")
+              title = NestLauncherTitle(file_path);
+            if (title.empty()) title = NormalizeTitle(file_path.stem().string());
+            GameRecord game{};
+            game.system_id = system_id;
+            game.library_root = result.state.root_path;
+            game.path = file_path.string();
+            game.filename = file_path.filename().string();
+            game.title = title.empty() ? game.filename : title;
+            game.sort_title = ToLower(game.title);
+            game.size_bytes = size;
+            game.mtime = LastWriteSeconds(file_path);
+            result.games.push_back(std::move(game));
+          }
         }
       }
 

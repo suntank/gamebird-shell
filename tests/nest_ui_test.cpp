@@ -118,13 +118,21 @@ int main(int argc, char** argv) {
     pixels[i + 2] = static_cast<unsigned char>(130 + y);
   }
   Expect(png_image_write_to_file(&image, (dir / "art.png").c_str(), 0, pixels.data(), 0, nullptr), "write UI artwork fixture");
-  s.image_paths[game.icon_url] = (dir / "art.png").string();
   s.image_paths[game.screenshot_urls.front()] = (dir / "art.png").string();
   s.catalog.entries = {game, game, game};
   s.catalog.entries[1].title = "Little Robot"; s.catalog.entries[2].title = "Nest Racer";
   s.catalog.total = 45; s.catalog.total_pages = 2;
   s.cached = s.catalog.entries;
   s.view = View::Catalog;
+  draw("01c-nest-missing-cover");
+  gb::render::Surface240 expected = backdrop;
+  gb::ui::widgets::DrawBird(expected, {85, 76, 70, 56});
+  bool matches = true;
+  for (int y = 76; y < 132; ++y)
+    for (int x = 85; x < 155; ++x)
+      matches &= surface.Pixels()[y * 240 + x] == expected.Pixels()[y * 240 + x];
+  Expect(matches, "missing cover uses the shell's Tweetrix sprite");
+  s.image_paths[game.icon_url] = (dir / "art.png").string();
   const auto artwork_bounds_match = [&](const int left, const int top, const int size) {
     // The fixture uses a color range distinct from Nest's background, text and panels.
     int min_x = 240, min_y = 240, max_x = -1, max_y = -1;

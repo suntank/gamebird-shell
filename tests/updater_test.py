@@ -106,6 +106,10 @@ class UpdaterTest(unittest.TestCase):
             f'#!/bin/bash\nmkdir -p "{receipt_dir}"\n'
             f'sha256sum "{source}/assets/boot/splash.rgb565" > "{receipt_dir}/boot-splash.sha256"\n'
         )
+        (source / "scripts/install-setup.py").write_text(
+            'import sys\nassert sys.argv[1:] == ["--root", "/"]\n'
+            f'open("{self.root}/setup-installed", "w").close()\n'
+        )
         seed = self.root / "build-seed"
         self.payload(seed)
         self.mock("cmake", f'mkdir -p "{self.state}/work/build"; cp "{seed}/"* "{self.state}/work/build/"')
@@ -129,6 +133,24 @@ class UpdaterTest(unittest.TestCase):
         self.assertEqual(self.status()["remote_commit"], "a" * 40)
         self.assertTrue(self.status()["boot_id"])
         self.assertTrue(self.status()["operation_id"])
+
+    def test_kit_rejects_legacy_installer_and_discards_theme(self):
+        marker = self.root / "protected/etc/gamebird/kit"
+        marker.parent.mkdir(parents=True)
+        marker.touch()
+        self.prepare_shell_install()
+        work = self.state / "work"
+        self.mock("tar", f'mkdir -p "{work}/source"/{{scripts,assets/ui,assets/system-art}}\n'
+                  f'touch "{work}/gamebird-shell.tar.gz" "{work}/source"/{{CMakeLists.txt,'
+                  'scripts/gamebird-updater.sh,assets/ui/systemback.png,assets/ui/systemback.rgb565,'
+                  'assets/ui/splash.png,assets/system-art/apps-icon.png}')
+        result = self.run_updater("install")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.status()["phase"], "ERROR")
+        self.assertFalse(self.commands.exists())
+        self.assertFalse((work / "gamebird-shell.tar.gz").exists())
+        self.assertEqual([p.name for p in (work / "source/assets").rglob("*") if p.is_file()],
+                         ["splash.png"])
 
     def test_matching_verified_payload_is_current(self):
         self.payload(self.shell / "build")
@@ -259,6 +281,7 @@ class UpdaterTest(unittest.TestCase):
         self.assertEqual((self.shell / "build/shell-commit").read_text().strip(), "a" * 40)
         self.assertTrue((self.shell / "build/shell-payload.sha256").exists())
         self.assertFalse((self.state / "installed-shell-commit").exists())
+        self.assertTrue((self.root / "setup-installed").is_file())
         # A late install error must not publish a new payload identity.
         (self.shell / "build/shell-commit").unlink()
         self.mock("systemctl", "exit 46")

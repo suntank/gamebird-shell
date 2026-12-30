@@ -1,0 +1,12 @@
+{
+  "id": "gba",
+  "name": "Game Boy Advance",
+  "rom_extensions": [
+    ".gba",
+    ".zip",
+    ".7z"
+  ],
+  "launch_type": "retroarch",
+  "launch_template": "retroarch --appendconfig /home/gamebird/gamebird-shell/config/retroarch-gamebird.cfg|/home/gamebird/gamebird-shell/config/retroarch-gba.cfg|/run/gamebird-retroarch-input.cfg -L /home/gamebird/.config/retroarch/cores/mgba_libretro.so {rom_path}",
+  "extra_args": ""
+}

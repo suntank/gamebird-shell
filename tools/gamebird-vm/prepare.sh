@@ -44,6 +44,10 @@ rm -f -- "$staging/kernel8.img"
 
 # Keep the Zero 2 W tree and adapt the devices QEMU exposes on its Pi board.
 dtb="$staging/bcm2710-rpi-zero-2-w.dtb"
+# Direct kernel boot bypasses the Pi firmware that normally adds this ID.
+# Supply the Zero 2 W board revision so rpi-eeprom-update can identify the
+# emulated model and skip the Pi 4/5 EEPROM path just as on a handheld.
+fdtput -p -t x "$dtb" /system linux,revision 902120
 fdtput -t s "$dtb" /aliases serial0 /soc/serial@7e201000
 fdtput -t s "$dtb" /aliases serial1 /soc/serial@7e215040
 fdtput -t s "$dtb" /soc/serial@7e201000/bluetooth status disabled

@@ -19,6 +19,11 @@ void Surface240::Clear(const std::uint16_t color) {
   MarkDirty(0, 0, kSurfaceWidth, kSurfaceHeight);
 }
 
+void Surface240::ClipRows(int first, int end) {
+  first_row_ = std::clamp(first, 0, kSurfaceHeight);
+  end_row_ = std::clamp(end, first_row_, kSurfaceHeight);
+}
+
 void Surface240::FillRect(int x,
                           int y,
                           int w,
@@ -29,9 +34,9 @@ void Surface240::FillRect(int x,
   }
 
   const int x0 = std::max(0, x);
-  const int y0 = std::max(0, y);
+  const int y0 = std::max(first_row_, y);
   const int x1 = std::min(kSurfaceWidth, x + w);
-  const int y1 = std::min(kSurfaceHeight, y + h);
+  const int y1 = std::min(end_row_, y + h);
 
   if (x0 >= x1 || y0 >= y1) {
     return;
@@ -69,13 +74,13 @@ void Surface240::BlitScaled(const std::uint16_t* source,
     return;
   }
   const int x0 = std::max(0, x);
-  const int y0 = std::max(0, y);
+  const int y0 = std::max(first_row_, y);
   const int x1 = std::min(kSurfaceWidth, x + width);
-  const int y1 = std::min(kSurfaceHeight, y + height);
+  const int y1 = std::min(end_row_, y + height);
   if (x0 >= x1 || y0 >= y1) {
     return;
   }
-  if (!alpha && x == 0 && y == 0 && width == kSurfaceWidth &&
+  if (!alpha && y0 == 0 && y1 == kSurfaceHeight && x == 0 && y == 0 && width == kSurfaceWidth &&
       height == kSurfaceHeight && source_width == width && source_height == height) {
     std::copy_n(source, width * height, pixels_.begin());
     MarkDirty(0, 0, width, height);

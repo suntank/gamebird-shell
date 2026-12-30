@@ -37,7 +37,9 @@ void DrawUpdate(render::Surface240& surface,
                 const std::string& installed_commit,
                 const std::string& latest_commit,
                 const std::uint64_t animation_ms,
-                const bool reboot_required) {
+                const bool reboot_required,
+                const int game_updates,
+                const bool nest_unavailable) {
   widgets::DrawMenuFrame(surface, theme, "SYSTEM UPDATE");
 
   widgets::DrawContentText(surface, 16, 42, phase.empty() ? "READY" : phase,
@@ -61,8 +63,10 @@ void DrawUpdate(render::Surface240& surface,
   widgets::DrawContentText(surface, 16, 116, "INSTALLED: " + commit(installed_commit), theme.text);
   widgets::DrawContentText(surface, 16, 128, "LATEST:    " + commit(latest_commit), theme.text);
   widgets::DrawContentText(surface, 16, 148,
-                    "PI OS: " + std::to_string(std::max(0, os_updates)) +
-                        (shell_update ? "  SHELL: UPDATE" : ""), theme.text, 1);
+                    "PI OS " + std::to_string(std::max(0, os_updates)) +
+                        "   SHELL " + (shell_update ? "1" : "0") +
+                        "   GAMES " + (nest_unavailable ? "--" : std::to_string(game_updates)),
+                    theme.text, 1);
   const auto [message_line1, message_line2] = WrapMessage(message);
   widgets::DrawContentText(surface, 16, 164, message_line1, theme.text_dim, 1);
   if (!message_line2.empty()) {
@@ -71,12 +75,14 @@ void DrawUpdate(render::Surface240& surface,
 
   if (busy) {
     widgets::DrawMenuFooter(surface, theme, "PLEASE KEEP POWER CONNECTED");
+  } else if (reboot_required) {
+    widgets::DrawMenuFooter(surface, theme, "A:RESTART B:BACK");
+  } else if (os_updates > 0 || shell_update || game_updates > 0) {
+    const bool both = (os_updates > 0 || shell_update) && game_updates > 0;
+    if (both) widgets::DrawContentText(surface, 16, 194, "Y: SYSTEM ONLY", theme.gold);
+    widgets::DrawMenuFooter(surface, theme, both ? "A:ALL X:CHECK B:BACK" : "A:INSTALL X:CHECK B:BACK");
   } else {
-    widgets::DrawContentText(surface, 16, 196,
-                      reboot_required ? "A:RESTART" :
-                          ((os_updates > 0 || shell_update) ? "A:INSTALL" : "A:CHECK"),
-                      theme.text, 1);
-    widgets::DrawMenuFooter(surface, theme, "B:BACK");
+    widgets::DrawMenuFooter(surface, theme, "A:CHECK B:BACK");
   }
 }
 

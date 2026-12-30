@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -69,13 +70,37 @@ int main() {
 
   const auto theme = gb::render::DefaultTheme();
   gb::render::Surface240 surface;
+  {
+    gb::render::ImageCache images;
+    std::string error;
+    const auto* original = images.LoadPng("assets/ui/Tweetrix.png", error);
+    Expect(original && original->width == 35 && original->height == 28 &&
+               !original->alpha.empty(), "original transparent Tweetrix sprite loads");
+    // A different icon in a theme must never change the shell mascot.
+    const auto cwd = std::filesystem::current_path();
+    std::filesystem::create_directories(temp / "assets/system-art");
+    std::filesystem::copy_file(cover, temp / "assets/system-art/apps-icon.png");
+    std::filesystem::current_path(temp);
+    surface.Clear(theme.bg);
+    gb::ui::widgets::DrawBird(surface, {0, 0, 35, 28});
+    std::filesystem::current_path(cwd);
+    if (original) {
+      gb::render::Surface240 expected;
+      expected.Clear(theme.bg);
+      gb::render::BlitImageFit(expected, *original, {0, 0, 35, 28}, std::nullopt);
+      Expect(std::equal(surface.Pixels(), surface.Pixels() + 240 * 240, expected.Pixels()),
+             "built-in Tweetrix matches the source pixels and transparency");
+    }
+  }
   gb::ui::screens::DrawSystems(
       surface, theme,
       {{.name = "Super Nintendo", .game_count = 3, .icon_path = "", .logo_path = ""},
        {.name = "Game Boy", .game_count = 5, .icon_path = "", .logo_path = ""}},
       0, "");
-  Expect(surface.Pixels()[52 * 240 + 66] == theme.panel_border,
-         "missing system icon draws console fallback");
+  Expect(surface.Pixels()[81 * 240 + 93] == theme.panel_border &&
+             surface.Pixels()[81 * 240 + 138] == theme.accent &&
+             surface.Pixels()[81 * 240 + 156] == theme.gold,
+         "missing system icon draws the gamepad D-pad and action buttons");
 
   gb::render::ImageCache wallpaper(1);
   std::string image_error;

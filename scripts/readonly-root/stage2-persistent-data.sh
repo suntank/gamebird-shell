@@ -51,6 +51,9 @@ seed_path /var/lib/bluetooth "$data_mount/system/bluetooth"
 seed_path /etc/NetworkManager/system-connections "$data_mount/system/network-connections"
 seed_path /var/lib/alsa "$data_mount/system/alsa"
 seed_path /var/lib/systemd/rfkill "$data_mount/system/rfkill"
+# The Pi has no RTC. Preserve the last synchronized time so the overlay
+# cannot roll the clock back before Nest TLS and APT verification on boot.
+seed_path /var/lib/systemd/timesync "$data_mount/system/timesync"
 
 if ! grep -q '^# BEGIN GAMEBIRD PERSISTENT DATA$' "$fstab"; then
   cat >> "$fstab" <<'EOF'
@@ -64,6 +67,7 @@ if ! grep -q '^# BEGIN GAMEBIRD PERSISTENT DATA$' "$fstab"; then
 /data/system/network-connections /etc/NetworkManager/system-connections none bind,x-systemd.requires-mounts-for=/data 0 0
 /data/system/alsa /var/lib/alsa none bind,x-systemd.requires-mounts-for=/data 0 0
 /data/system/rfkill /var/lib/systemd/rfkill none bind,x-systemd.requires-mounts-for=/data 0 0
+/data/system/timesync /var/lib/systemd/timesync none bind,x-systemd.requires-mounts-for=/data 0 0
 # END GAMEBIRD PERSISTENT DATA
 EOF
 fi

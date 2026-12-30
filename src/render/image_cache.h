@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -18,6 +19,9 @@ struct CachedImage {
   // Empty for opaque images; PNG transparency is composited at draw time.
   std::vector<std::uint8_t> alpha;
 };
+
+// Decode a built-in asset once, using the same RGB565 conversion as file artwork.
+CachedImage DecodeEmbeddedPng(std::span<const std::uint8_t> bytes);
 
 class ImageCache {
  public:

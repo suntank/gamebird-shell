@@ -1,0 +1,22 @@
+[Unit]
+Description=Restore GameBird device name, time zone and Wi-Fi country
+RequiresMountsFor=/data
+ConditionPathIsMountPoint=/data
+ConditionPathIsDirectory=/data/system/gamebird-identity
+Wants=dbus.service
+After=local-fs.target dbus.service systemd-modules-load.service
+Before=NetworkManager.service avahi-daemon.service smbd.service ssh.service gbshell.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/gamebird/gamebird-identity restore
+TimeoutStartSec=45
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/etc
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

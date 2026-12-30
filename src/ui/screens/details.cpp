@@ -32,7 +32,7 @@ void DrawDetails(render::Surface240& surface,
   } else {
     surface.FillRect(16, 62, 60, 60, theme.bg);
     surface.StrokeRect(16, 62, 60, 60, theme.panel_border);
-    widgets::DrawBird(surface, {24, 68, 44, 34});
+    widgets::DrawBird(surface, {29, 71, 35, 28});
     widgets::DrawContentText(surface, 28, 108, "NO ART", theme.text_dim, 1);
   }
   widgets::DrawContentText(surface, 88, 66,

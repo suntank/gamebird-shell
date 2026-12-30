@@ -20,6 +20,8 @@ void DrawUpdate(render::Surface240& surface,
                 const std::string& installed_commit = {},
                 const std::string& latest_commit = {},
                 std::uint64_t animation_ms = 0,
-                bool reboot_required = false);
+                bool reboot_required = false,
+                int game_updates = 0,
+                bool nest_unavailable = false);
 
 }  // namespace gb::ui::screens

@@ -5,6 +5,17 @@
 white labels and blue controls. See [the original theme credits and artwork
 license](../system-art/SOURCE.md) (attribution, share alike, noncommercial use).
 
+## Tweetrix
+
+`Tweetrix.png` is the original 35×28 transparent sprite from the Game Bird
+website (`src/img/Tweetrix.png`). The copies in PySnake and Hungry Hatchling
+are byte-for-byte identical. This is Game Bird artwork, separate from Pixel TFT.
+
+CMake embeds the PNG in the shell so the kit uses the same sprite without
+the optional theme. The menu header, setup screens, Nest, Game Bird system
+and missing covers all use this artwork. Replace this file and rebuild to
+update the sprite. The header's blink and wing animation use its pixel layout.
+
 ## Game Bird boot splash
 
 `splash.png` is the original, unchanged artwork supplied by the Game Bird

@@ -46,6 +46,8 @@
 #include "ui/menu_motion.h"
 #include "ui/screens/update.h"
 #include "ui/screens/nest.h"
+#include "ui/screens/setup.h"
+#include "ui/screens/network_access.h"
 #include "ui/ui_state.h"
 #include "ui/widgets/list.h"
 #include "ui/widgets/text.h"
@@ -359,9 +361,42 @@ struct UpdateStatus {
   std::string operation_id;
 };
 
-struct LibraryState {
+struct GameUpdates {
+  enum class Task { Idle, Check, Install };
+  Task task = Task::Idle;
+  bool running = false;
+  bool install_system = false;
+  bool checked = false;
+  std::vector<gb::nest::UpdateInfo> offers;
+  std::string error;
+  int installed = 0;
+};
+
+// Work on a snapshot so a slow scan or join never blocks navigation.
+struct WifiState {
+  gb::ui::screens::WifiView wifi_view = gb::ui::screens::WifiView::Overview;
+  int wifi_selected = 0;
+  int wifi_keyboard_page = 0;
+  int wifi_network_index = 0;
+  std::vector<WifiNetwork> wifi_networks;
+  WifiConnection wifi_connection;
+  int wifi_connected_signal = 0;
+  std::uint64_t wifi_last_status_ms = 0;
+  bool wifi_enabled = true;
+  std::string wifi_country;
+  std::string wifi_selected_ssid;
+  std::string wifi_selected_bssid;
+  WifiSecurity wifi_selected_security = WifiSecurity::Open;
+  std::string wifi_password;
+  std::string wifi_country_entry;
+  PendingWifiAction pending_wifi_action = PendingWifiAction::None;
+};
+
+struct LibraryState : WifiState {
   bool db_ready = false;
   std::string status;
+  gb::ui::screens::SetupController setup;
+  gb::ui::screens::NetworkAccessController network_access;
   std::unique_ptr<gb::ui::screens::NestController> nest;
   gb::nest::Config nest_config;
 
@@ -398,6 +433,7 @@ struct LibraryState {
   std::uint64_t volume_last_read_ms = 0;
   std::uint64_t volume_last_adjust_ms = 0;
   UpdateStatus update_status;
+  GameUpdates game_updates;
   std::uint64_t update_last_read_ms = 0;
   std::uint64_t update_notice_until_ms = 0;
   bool update_notice_announced = false;
@@ -496,21 +532,9 @@ struct LibraryState {
   std::string bluetooth_modal_address;
   std::string bluetooth_modal_name;
 
-  gb::ui::screens::WifiView wifi_view = gb::ui::screens::WifiView::Overview;
-  int wifi_selected = 0;
-  int wifi_keyboard_page = 0;
-  std::vector<WifiNetwork> wifi_networks;
-  WifiConnection wifi_connection;
-  int wifi_connected_signal = 0;
-  std::uint64_t wifi_last_status_ms = 0;
-  bool wifi_enabled = true;
-  std::string wifi_country;
-  std::string wifi_selected_ssid;
-  std::string wifi_selected_bssid;
-  WifiSecurity wifi_selected_security = WifiSecurity::Open;
-  std::string wifi_password;
-  std::string wifi_country_entry;
-  PendingWifiAction pending_wifi_action = PendingWifiAction::None;
+  std::future<std::pair<WifiState, std::string>> wifi_work;
+  bool wifi_abandoned = false;
+  bool wifi_background = false;
 };
 
 std::string DefaultGblaunchPath(const char* argv0) {
@@ -1032,10 +1056,14 @@ void LoadSystems(gb::db::Database& db, LibraryState& lib) {
     return;
   }
 
-  if (!db.ListSystems(lib.systems)) {
+  if (!db.ListSystems(lib.systems, lib.settings.show_hidden_games)) {
     lib.status = "DB READ ERROR";
     return;
   }
+
+  // Keep all definitions available to the scanner and override diagnostics.
+  // Only systems with games visible in the current view belong in the carousel.
+  std::erase_if(lib.systems, [](const auto& system) { return system.game_count == 0; });
 
   // Apps are the console's own software library. Present it as GAMEBIRD even
   // for databases created before the system configuration was renamed.
@@ -1354,6 +1382,7 @@ std::vector<std::string> BuildSettingsRows(const LibraryState& lib) {
           (lib.settings.scrape_provider == "none" ? "OFF" : "LIBRETRO"),
       "Scrape Missing Art",
       "Input Setup",
+      "First-time setup",
       std::string("Menu Sounds: ") + (lib.settings.menu_sounds ? "ON" : "OFF"),
       std::string("Menu Animations: ") + (lib.settings.menu_animations ? "ON" : "OFF"),
       "Save Settings",
@@ -1365,7 +1394,8 @@ bool UpdateIsBusy(const UpdateStatus& update) {
   return phase == "starting" || phase == "checking" ||
          phase == "preparing" || phase == "downloading" ||
          phase == "updating pi os" || phase == "building gamebird" ||
-         phase == "installing gamebird" || phase == "finalizing" ||
+         phase == "installing gamebird" || phase == "installing boot splash" ||
+         phase == "finalizing" ||
          phase == "verifying gamebird" ||
          phase == "rebooting";
 }
@@ -1423,8 +1453,31 @@ UpdateStatus ParseUpdateStatus(std::istream& input,
   return next;
 }
 
+bool SystemOffered(const LibraryState& lib) {
+  return lib.update_status.os_updates > 0 || lib.update_status.shell_update;
+}
+
+bool UpdatesAvailable(const LibraryState& lib) {
+  return SystemOffered(lib) || !lib.game_updates.offers.empty();
+}
+
+bool UpdaterBusy(const LibraryState& lib) {
+  return UpdateIsBusy(lib.update_status) || lib.game_updates.task != GameUpdates::Task::Idle;
+}
+
+void UpdateNotice(LibraryState& lib) {
+  if (!UpdatesAvailable(lib)) {
+    lib.update_notice_announced = false;
+    lib.update_notice_until_ms = 0;
+  } else if (!UpdaterBusy(lib) && !lib.update_notice_announced) {
+    lib.update_notice_until_ms = gb::core::NowMs() + 5000;
+    lib.update_notice_announced = true;
+  }
+}
+
 bool ApplyUpdateStatus(LibraryState& lib, UpdateStatus next) {
   if (lib.update_action_pending || lib.update_start_result.valid()) return false;
+  const bool requested = lib.update_status_guard;
   if (lib.update_status_guard) {
     if (next.operation_id.empty() || next.operation_id == lib.update_previous_operation)
       return false;
@@ -1439,14 +1492,14 @@ bool ApplyUpdateStatus(LibraryState& lib, UpdateStatus next) {
                        next.reboot_required != lib.update_status.reboot_required ||
                        next.installed_commit != lib.update_status.installed_commit ||
                        next.remote_commit != lib.update_status.remote_commit;
+  // Follow the boot/six-hour timer once per operation, even if its check
+  // finished between polls. Manual checks already queued Nest in parallel.
+  if (!requested && !next.operation_id.empty() && next.operation_id != lib.update_status.operation_id &&
+      !UpdateNeedsRestart(next) && (!UpdateIsBusy(next) || ToLower(next.phase) == "checking") &&
+      lib.game_updates.task == GameUpdates::Task::Idle)
+    lib.game_updates.task = GameUpdates::Task::Check;
   lib.update_status = std::move(next);
-  const bool available = lib.update_status.os_updates > 0 || lib.update_status.shell_update;
-  if (available && !UpdateIsBusy(lib.update_status) && !lib.update_notice_announced) {
-    lib.update_notice_until_ms = gb::core::NowMs() + 5000;
-    lib.update_notice_announced = true;
-  } else if (!available) {
-    lib.update_notice_announced = false;
-  }
+  UpdateNotice(lib);
   return changed;
 }
 
@@ -1480,6 +1533,7 @@ void StartUpdateAction(LibraryState& lib, const bool install) {
   if (lib.update_action_pending || lib.update_start_result.valid() ||
       lib.update_waiting_for_status) return;
   lib.update_action_pending = true;
+  if (!install) lib.game_updates.task = GameUpdates::Task::Check;
   lib.update_status_guard = true;
   lib.update_action_install = install;
   lib.update_previous_operation = lib.update_status.operation_id;
@@ -1543,8 +1597,9 @@ std::vector<std::string> BuildToolsRows(const LibraryState& lib) {
       "Export Diagnostics",
       "Input Setup",
       "Wi-Fi",
+      "Network Access",
       std::string("System Update") +
-          ((lib.update_status.os_updates > 0 || lib.update_status.shell_update)
+          (UpdatesAvailable(lib)
                ? " [READY]"
                : ""),
       std::string("Bluetooth Pads: ") +
@@ -1658,10 +1713,39 @@ bool IsSameInputDevice(const gb::platform::EvdevDeviceInfo& device,
   return !name.empty() && device.name == name;
 }
 
+std::vector<std::pair<std::string, std::string>> RetroArchBindings(
+    const InputProfile* profile, std::string_view device_name, std::string_view system_id) {
+  std::array<std::string, kButtonCount> mapped{};
+  if (profile) mapped = profile->retroarch_bindings;
+  if (system_id == "n64" && device_name == "GameBird Controls") {
+    // The GamePi13 has only digital directions. Mirror them onto the stick
+    // for this launch, falling back to the linuxraw autoconfig button IDs.
+    using gb::platform::Button;
+    auto mirror = [&](Button direction, Button stick, const char* fallback) {
+      auto& target = mapped[ButtonIndex(stick)];
+      const auto& source = mapped[ButtonIndex(direction)];
+      if (target.empty()) target = source.empty() ? fallback : source;
+    };
+    mirror(Button::Up, Button::LeftStickUp, "btn:8");
+    mirror(Button::Down, Button::LeftStickDown, "btn:9");
+    mirror(Button::Left, Button::LeftStickLeft, "btn:10");
+    mirror(Button::Right, Button::LeftStickRight, "btn:11");
+  }
+  std::vector<std::pair<std::string, std::string>> bindings;
+  for (std::size_t i = 0; i < kButtonCount; ++i) {
+    if (mapped[i].empty()) continue;
+    const auto control = RetroArchControlName(kButtonOrder[i]);
+    if (!control.empty()) bindings.emplace_back(control, mapped[i]);
+  }
+  return bindings;
+}
+
+enum class RetroArchInputUse { Menu, SaveProfile, Game };
+
 bool WriteActiveRetroArchInputConfig(const Args& args,
                                      const LibraryState& lib,
                                      std::string& error,
-                                     const bool persist_saved_profile = false) {
+                                     RetroArchInputUse use = RetroArchInputUse::Menu) {
   std::vector<const gb::platform::EvdevDeviceInfo*> active_devices;
   for (const auto& device : lib.input_devices) {
     if (!device.is_gamepad || device.joypad_index < 0 ||
@@ -1711,7 +1795,6 @@ bool WriteActiveRetroArchInputConfig(const Args& args,
     active_indices.push_back(device->joypad_index);
   }
 
-  std::vector<std::pair<std::string, std::string>> bindings;
   std::string device_name;
   int profile_idx = -1;
   if (!active_devices.empty()) {
@@ -1721,17 +1804,9 @@ bool WriteActiveRetroArchInputConfig(const Args& args,
                                        primary.bus_type, primary.vendor,
                                        primary.product);
   }
-  if (profile_idx >= 0) {
-    const auto& profile = lib.input_profiles[static_cast<std::size_t>(profile_idx)];
-    for (std::size_t i = 0; i < kButtonCount; ++i) {
-      if (!profile.retroarch_bindings[i].empty()) {
-        const std::string control = RetroArchControlName(kButtonOrder[i]);
-        if (!control.empty()) {
-          bindings.emplace_back(control, profile.retroarch_bindings[i]);
-        }
-      }
-    }
-  }
+  const auto* profile = profile_idx >= 0 ? &lib.input_profiles[profile_idx] : nullptr;
+  const auto bindings = RetroArchBindings(profile, device_name,
+      use == RetroArchInputUse::Game ? lib.menu_game.system_id : std::string_view{});
 
   const std::string generated = gb::core::BuildRetroArchInputConfig(
       device_name, bindings, active_indices);
@@ -1750,7 +1825,7 @@ bool WriteActiveRetroArchInputConfig(const Args& args,
                                 error);
   }
 
-  if (persist_saved_profile) {
+  if (use == RetroArchInputUse::SaveProfile) {
     if (!gb::core::WriteRetroArchInputConfig(saved_path, device_name, bindings,
                                               active_indices, error)) {
       return false;
@@ -1769,7 +1844,7 @@ bool SaveInputSettings(const Args& args, LibraryState& lib, std::string& status)
     gb::core::Log(gb::core::LogLevel::Error, err);
     return false;
   }
-  if (!WriteActiveRetroArchInputConfig(args, lib, err, true)) {
+  if (!WriteActiveRetroArchInputConfig(args, lib, err, RetroArchInputUse::SaveProfile)) {
     status = "RA input config failed";
     gb::core::Log(gb::core::LogLevel::Error, err);
     return false;
@@ -1940,7 +2015,9 @@ std::vector<std::string> DiscoverLibretroCores() {
       if (!entry.is_regular_file(ec)) {
         continue;
       }
-      if (entry.path().extension() != ".so") {
+      if (entry.path().extension() != ".so" ||
+          entry.path().filename() == gb::core::kN64SpiLibrary ||
+          entry.path().filename() == gb::core::kN64FastCore) {
         continue;
       }
       const std::string path = entry.path().string();
@@ -1979,11 +2056,11 @@ bool CoreMatchesSystem(const std::string& system_id, const std::string& core_pat
 
   const std::unordered_map<std::string, std::vector<std::string>> hints = {
       {"snes", {"snes", "snes9x", "bsnes", "supafaust"}},
-      {"nes", {"fce", "nestopia", "quicknes", "nes"}},
+      {"nes", {"fce", "nestopia", "quicknes", "mesen", "bnes_"}},
       {"n64", {"n64", "mupen", "parallel"}},
       {"gba", {"gba", "mgba", "vba"}},
-      {"gb", {"gambatte", "sameboy", "tgb", "gameboy", "gb"}},
-      {"gbc", {"gambatte", "sameboy", "gameboy", "gbc"}},
+      {"gb", {"mgba", "gambatte", "sameboy", "tgb", "gameboy", "gb"}},
+      {"gbc", {"mgba", "gambatte", "sameboy", "gameboy", "gbc"}},
       {"genesis", {"genesis", "genplus", "picodrive", "megadrive", "md"}},
       {"megadrive", {"genesis", "genplus", "picodrive", "megadrive", "md"}},
       {"psx", {"psx", "pcsx", "duckstation", "mednafen_psx"}},
@@ -2150,7 +2227,7 @@ void SetEffectiveLaunchDisplay(LibraryState& lib,
   }
 
   lib.launch_options_effective_warning.clear();
-  if (!launch.template_core.empty() && !launch.effective_core.empty() &&
+  if (!launch.merged_override.core_path.empty() && !launch.template_core.empty() &&
       launch.template_core != launch.effective_core) {
     lib.launch_options_effective_warning = "WARNING: CORE OVERRIDES DEFAULT";
   }
@@ -2172,7 +2249,12 @@ bool RefreshEffectiveLaunch(gb::db::Database& db, LibraryState& lib) {
   if (!gb::core::ResolveEffectiveLaunch(db, info, launch, error)) {
     return false;
   }
+  const bool fast = gb::core::SelectN64FastMode(db.Path(), launch);
   SetEffectiveLaunchDisplay(lib, launch);
+  if (fast) {
+    lib.launch_options_effective_core = "N64 Fast Mode";
+    lib.launch_options_effective_source = launch.environment.contains("LD_PRELOAD") ? "SPI" : "GLES2";
+  }
   return true;
 }
 
@@ -2630,7 +2712,7 @@ WifiSecurity ParseWifiSecurity(const std::string& security) {
   return WifiSecurity::Password;
 }
 
-bool RefreshWifiStatus(LibraryState& lib, std::string& status, const bool read_country = true) {
+bool RefreshWifiStatus(WifiState& lib, std::string& status, const bool read_country = true) {
   const auto radio = RunNmcli(5, false, {"-g", "WIFI", "general"});
   lib.wifi_enabled = Trim(radio.output) == "enabled";
   const auto device = RunNmcli(5, false, {"-t", "-f",
@@ -2673,7 +2755,7 @@ bool RefreshWifiStatus(LibraryState& lib, std::string& status, const bool read_c
   return true;
 }
 
-bool ScanWifi(LibraryState& lib, std::string& status) {
+bool ScanWifi(WifiState& lib, std::string& status) {
   lib.wifi_networks.clear();
   const auto radio = RunNmcli(8, true, {"radio", "wifi", "on"});
   if (radio.process.exit_code != 0) {
@@ -2720,7 +2802,7 @@ bool ScanWifi(LibraryState& lib, std::string& status) {
   return true;
 }
 
-bool ConnectWifi(LibraryState& lib, std::string& status) {
+bool ConnectWifi(WifiState& lib, std::string& status) {
   if (lib.wifi_selected_ssid.empty()) {
     status = "No network selected";
     return false;
@@ -2758,7 +2840,7 @@ bool ConnectWifi(LibraryState& lib, std::string& status) {
   return true;
 }
 
-bool DisconnectWifi(LibraryState& lib, std::string& status) {
+bool DisconnectWifi(WifiState& lib, std::string& status) {
   const auto disconnected = RunNmcli(15, true, {"device", "disconnect", "wlan0"});
   if (!disconnected.process.launched || disconnected.process.exit_code != 0) {
     status = "Disconnect failed";
@@ -2769,7 +2851,7 @@ bool DisconnectWifi(LibraryState& lib, std::string& status) {
   return true;
 }
 
-bool SetWifiCountry(LibraryState& lib, std::string& status) {
+bool SetWifiCountry(WifiState& lib, std::string& status) {
   std::string country = lib.wifi_country_entry;
   for (char& ch : country) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
   if (!IsValidWifiCountry(country)) {
@@ -2777,12 +2859,13 @@ bool SetWifiCountry(LibraryState& lib, std::string& status) {
     return false;
   }
   const auto set = gb::platform::RunProcessCapture(
-      {"timeout", "15s", "sudo", "-n", "raspi-config", "nonint", "do_wifi_country", country});
+      {"timeout", "20s", "sudo", "-n", "/usr/local/lib/gamebird/gamebird-identity", "country", country});
   if (!set.process.launched || set.process.exit_code != 0) {
     status = "Could not set wireless region";
     return false;
   }
   lib.wifi_country = country;
+  lib.wifi_selected = 0;
   lib.wifi_country_entry.clear();
   status = "Wireless region set to " + country;
   return true;
@@ -2790,7 +2873,7 @@ bool SetWifiCountry(LibraryState& lib, std::string& status) {
 
 bool QueueWifiAction(LibraryState& lib, const PendingWifiAction action,
                      const std::string& status) {
-  if (lib.pending_wifi_action != PendingWifiAction::None) {
+  if (lib.pending_wifi_action != PendingWifiAction::None || (lib.wifi_work.valid() && !lib.wifi_background)) {
     lib.status = "Wi-Fi busy";
     return false;
   }
@@ -2799,7 +2882,7 @@ bool QueueWifiAction(LibraryState& lib, const PendingWifiAction action,
   return true;
 }
 
-bool ExecuteWifiAction(LibraryState& lib, std::string& status) {
+bool ExecuteWifiAction(WifiState& lib, std::string& status) {
   switch (lib.pending_wifi_action) {
     case PendingWifiAction::None: return true;
     case PendingWifiAction::RefreshStatus: return RefreshWifiStatus(lib, status);
@@ -2809,6 +2892,69 @@ bool ExecuteWifiAction(LibraryState& lib, std::string& status) {
     case PendingWifiAction::SetCountry: return SetWifiCountry(lib, status);
   }
   return false;
+}
+
+void PollWifi(LibraryState& lib, gb::ui::UIState& ui) {
+  using namespace std::chrono_literals;
+  using gb::ui::Screen;
+  using gb::ui::screens::WifiView;
+  if (lib.wifi_work.valid()) {
+    if (lib.wifi_work.wait_for(0s) != std::future_status::ready) return;
+    try {
+      auto [result, status] = lib.wifi_work.get();
+      if (ui.screen != Screen::Wifi) return;
+      if (lib.wifi_abandoned && lib.pending_wifi_action == PendingWifiAction::None) {
+        QueueWifiAction(lib, PendingWifiAction::RefreshStatus, "Checking Wi-Fi...");
+      } else if (result.pending_wifi_action == PendingWifiAction::None) {
+        // Idle polls may overlap menu input. Never replace the cursor or a
+        // password being entered, and preserve any action queued meanwhile.
+        const bool changed = lib.wifi_connection != result.wifi_connection ||
+                             lib.wifi_enabled != result.wifi_enabled;
+        if (changed && lib.pending_wifi_action == PendingWifiAction::None) lib.status = std::move(status);
+        ui.needs_redraw |= changed || lib.wifi_connected_signal != result.wifi_connected_signal;
+        lib.wifi_connection = std::move(result.wifi_connection);
+        lib.wifi_connected_signal = result.wifi_connected_signal;
+        lib.wifi_last_status_ms = result.wifi_last_status_ms;
+        lib.wifi_enabled = result.wifi_enabled;
+      } else {
+        if (lib.setup.Active() && result.pending_wifi_action == PendingWifiAction::RefreshStatus &&
+            result.wifi_view == WifiView::Overview && result.wifi_country.empty() &&
+            !result.wifi_connection.connected) {
+          result.wifi_selected = 2;
+          if (status.empty() || status == "Wi-Fi is off") status = "Choose your wireless region";
+        }
+        result.pending_wifi_action = PendingWifiAction::None;
+        static_cast<WifiState&>(lib) = std::move(result);
+        lib.status = std::move(status);
+      }
+    } catch (const std::exception&) {
+      if (ui.screen == Screen::Wifi) lib.status = "Wi-Fi operation failed";
+      lib.wifi_last_status_ms = gb::core::NowMs();
+      ui.needs_redraw = true;
+    }
+    if (!lib.wifi_background) ui.needs_redraw = true;
+  }
+  if (ui.screen != Screen::Wifi) return;
+  if (lib.pending_wifi_action == PendingWifiAction::None &&
+      (lib.wifi_view != WifiView::Overview || gb::core::NowMs() - lib.wifi_last_status_ms < 5000))
+    return;
+  lib.wifi_abandoned = false;
+  lib.wifi_background = lib.pending_wifi_action == PendingWifiAction::None;
+  try {
+    lib.wifi_work = std::async(std::launch::async, [state = WifiState(lib)]() mutable {
+      std::string status;
+      if (state.pending_wifi_action == PendingWifiAction::None)
+        RefreshWifiStatus(state, status, false);
+      else ExecuteWifiAction(state, status);
+      return std::make_pair(std::move(state), std::move(status));
+    });
+  } catch (const std::system_error&) {
+    lib.status = "Could not start Wi-Fi check";
+    lib.wifi_last_status_ms = gb::core::NowMs();
+    ui.needs_redraw = true;
+  }
+  lib.pending_wifi_action = PendingWifiAction::None;
+  lib.wifi_password.clear();
 }
 
 gb::platform::ProcessCaptureResult RunBluetoothCtl(const std::string& args,
@@ -3295,12 +3441,23 @@ bool ExportDiagnostics(const Args& args,
   return true;
 }
 
+void OpenWifi(gb::ui::UIState& ui, LibraryState& lib) {
+  ui.screen = gb::ui::Screen::Wifi;
+  lib.wifi_view = gb::ui::screens::WifiView::Overview;
+  lib.wifi_selected = 0;
+  lib.wifi_networks.clear();
+  lib.wifi_password.clear();
+  lib.wifi_country_entry.clear();
+  QueueWifiAction(lib, PendingWifiAction::RefreshStatus,
+                  "Checking Wi-Fi...");
+}
+
 void RunToolAction(const Args& args,
                    gb::db::Database& db,
                    LibraryState& lib,
                    gb::ui::UIState& ui) {
   const auto cfg = MakeWorkerConfig(args, lib);
-  if (lib.tools_selected != 11) {
+  if (lib.tools_selected != 12) {
     lib.tools_exit_confirm = false;
   }
 
@@ -3343,26 +3500,24 @@ void RunToolAction(const Args& args,
       break;
 
     case 6:
-      ui.screen = gb::ui::Screen::Wifi;
-      lib.wifi_view = gb::ui::screens::WifiView::Overview;
-      lib.wifi_selected = 0;
-      lib.wifi_networks.clear();
-      lib.wifi_password.clear();
-      lib.wifi_country_entry.clear();
-      QueueWifiAction(lib, PendingWifiAction::RefreshStatus,
-                      "Checking Wi-Fi...");
+      OpenWifi(ui, lib);
       break;
 
     case 7:
-      ui.screen = gb::ui::Screen::Update;
-      if (!UpdateIsBusy(lib.update_status) &&
-          lib.update_status.os_updates == 0 &&
-          !lib.update_status.shell_update && !UpdateNeedsRestart(lib.update_status)) {
-        StartUpdateAction(lib, false);
-      }
+      ui.screen = gb::ui::Screen::NetworkAccess;
+      lib.status.clear();
+      lib.network_access.Open();
       break;
 
     case 8:
+      ui.screen = gb::ui::Screen::Update;
+      if (!UpdaterBusy(lib) && !UpdateNeedsRestart(lib.update_status)) {
+        if (!UpdatesAvailable(lib)) StartUpdateAction(lib, false);
+        else if (!lib.game_updates.checked) lib.game_updates.task = GameUpdates::Task::Check;
+      }
+      break;
+
+    case 9:
       lib.settings.enable_bluetooth_gamepads =
           !lib.settings.enable_bluetooth_gamepads;
       lib.status = lib.settings.enable_bluetooth_gamepads
@@ -3375,7 +3530,7 @@ void RunToolAction(const Args& args,
       }
       break;
 
-    case 9:
+    case 10:
       if (!lib.pending_launch_retroarch_menu && lib.pending_launch_game_id == 0) {
         lib.pending_launch_retroarch_menu = true;
         lib.status = "LAUNCHING RETROARCH...";
@@ -3384,7 +3539,7 @@ void RunToolAction(const Args& args,
       }
       break;
 
-    case 10:
+    case 11:
       ui.screen = gb::ui::Screen::Bluetooth;
       lib.bluetooth_show_paired = false;
       lib.bluetooth_scanned_selected = 0;
@@ -3396,7 +3551,7 @@ void RunToolAction(const Args& args,
                            "Refreshing Bluetooth...");
       break;
 
-    case 11:
+    case 12:
       if (!lib.tools_exit_confirm) {
         lib.tools_exit_confirm = true;
         lib.status = "Exit to console? A=yes B=no";
@@ -3469,12 +3624,16 @@ gb::nest::Config NestConfig(const Args& args) {
   return config;
 }
 
+void EnsureNest(LibraryState& lib, const Args& args) {
+  if (!lib.nest) {
+    lib.nest_config = NestConfig(args);
+    lib.nest = std::make_unique<gb::ui::screens::NestController>(lib.nest_config);
+  }
+}
+
 void OpenNest(gb::ui::UIState& ui, LibraryState& lib, const Args& args) {
   try {
-    if (!lib.nest) {
-      lib.nest_config = NestConfig(args);
-      lib.nest = std::make_unique<gb::ui::screens::NestController>(lib.nest_config);
-    }
+    EnsureNest(lib, args);
     lib.nest->Open();
     lib.status.clear();
     ui.screen = gb::ui::Screen::Nest;
@@ -3526,10 +3685,56 @@ void RefreshNestLibrary(gb::db::Database& db, LibraryState& lib, const Args& arg
   if (lib.game_list_view == GameListView::System) RefreshSelectedGameDetails(db, lib);
 }
 
+void PollGameUpdates(LibraryState& lib, gb::ui::UIState& state, const Args& args) {
+  auto& games = lib.game_updates;
+  if (games.task == GameUpdates::Task::Idle) return;
+  const bool installing = games.task == GameUpdates::Task::Install;
+  if (!games.running) {
+    // Never supersede an interactive store job with a scheduled check.
+    if (lib.setup.Active() || state.screen == gb::ui::Screen::Nest ||
+        (lib.nest && lib.nest->Busy())) return;
+    games.installed = 0;
+    games.error.clear();
+    try {
+      EnsureNest(lib, args);
+      if (installing) lib.nest->RunSystemUpdates(games.offers);
+      else lib.nest->RunSystemUpdates({});
+      games.running = true;
+      return;
+    } catch (const std::exception& error) {
+      games.error = error.what();
+      if (!installing) games.offers.clear();
+    }
+  } else {
+    auto result = lib.nest->TakeUpdateResult();
+    if (!result) return;
+    games.error = std::move(result->error);
+    if (installing)
+      games.installed = static_cast<int>(games.offers.size()) - static_cast<int>(result->remaining.size());
+    games.offers = std::move(result->remaining);
+  }
+  games.task = GameUpdates::Task::Idle;
+  games.running = false;
+  games.checked = games.error.empty() || installing;
+  if (!games.error.empty()) gb::core::Log(gb::core::LogLevel::Warn, "Nest update: " + games.error);
+  // Only start the rebooting service after all selected packages are committed.
+  if (games.install_system && games.error.empty() && SystemOffered(lib) && !UpdateIsBusy(lib.update_status))
+    StartUpdateAction(lib, true);
+  games.install_system = false;
+  UpdateNotice(lib);
+  state.needs_redraw = true;
+}
+
 void PollNest(gb::db::Database& db, LibraryState& lib, gb::ui::UIState& state, const Args& args) {
   if (lib.nest) {
     if (lib.nest->Tick()) state.needs_redraw = true;
     if (lib.nest->TakeLibraryChanged()) {
+      if (lib.game_updates.task == GameUpdates::Task::Idle) {
+        // The store may have updated or removed a previously offered game.
+        lib.game_updates = {};
+        lib.game_updates.task = GameUpdates::Task::Check;
+        UpdateNotice(lib);
+      }
       RefreshNestLibrary(db, lib, args);
       RefreshContinue(db, lib, state);
       state.needs_redraw = true;
@@ -3556,6 +3761,9 @@ void PollNest(gb::db::Database& db, LibraryState& lib, gb::ui::UIState& state, c
         // Use the same launch validation and input/display lifecycle as every
         // other shell game. Returning from gameplay returns to Nest.
         lib.game_menu_return = gb::ui::Screen::Nest;
+        // Nest can launch directly without opening a game menu first.
+        lib.menu_game = {};
+        db.GetGameDetails(game->game_id, lib.menu_game);
         lib.menu_game.id = game->game_id;
         lib.pending_play_mode = gb::core::PlayMode::Fresh;
         lib.pending_launch_game_id = game->game_id;
@@ -3569,16 +3777,86 @@ void PollNest(gb::db::Database& db, LibraryState& lib, gb::ui::UIState& state, c
   }
 }
 
+void HandleSetup(gb::platform::Button button, gb::ui::UIState& ui, LibraryState& lib,
+                 const Args& args) {
+  using Action = gb::ui::screens::SetupController::Action;
+  const auto action = lib.setup.HandleButton(button);
+  ui.needs_redraw = true;
+  switch (action) {
+    case Action::None: return;
+    case Action::Wifi:
+      OpenWifi(ui, lib);
+      return;
+    case Action::Family:
+      try {
+        EnsureNest(lib, args);
+        lib.nest->OpenFamilyFilter();
+        ui.screen = gb::ui::Screen::Nest;
+      } catch (const std::exception& error) {
+        gb::core::Log(gb::core::LogLevel::Warn, error.what());
+        lib.setup.FamilyUnavailable();
+      }
+      return;
+    case Action::OpenNest:
+    case Action::Finish:
+      ui.screen = lib.setup.Replaying() ? gb::ui::Screen::Settings : gb::ui::Screen::Home;
+      lib.status = lib.setup.Error();
+      if (action == Action::OpenNest && lib.status.empty()) OpenNest(ui, lib, args);
+      return;
+  }
+}
+
 void HandleButton(gb::platform::Button button,
                   gb::ui::UIState& ui,
                   LibraryState& lib,
                   gb::db::Database& db,
                   const Args& args) {
   if (lib.pending_tool_action >= 0 || lib.pending_scrape_begin) return;
-  if (ui.screen == gb::ui::Screen::Update && UpdateIsBusy(lib.update_status)) return;
+  if (ui.screen == gb::ui::Screen::Update && UpdaterBusy(lib)) return;
   RememberBrowse(lib, ui);
+  if (ui.screen == gb::ui::Screen::Setup) {
+    HandleSetup(button, ui, lib, args);
+    return;
+  }
+  if (ui.screen == gb::ui::Screen::NetworkAccess) {
+    if (lib.network_access.HandleButton(button)) ui.screen = gb::ui::Screen::Tools;
+    ui.needs_redraw = true;
+    return;
+  }
+  if (ui.screen == gb::ui::Screen::Wifi &&
+      ((lib.wifi_work.valid() && !lib.wifi_background) || lib.pending_wifi_action != PendingWifiAction::None)) {
+    if (button != gb::platform::Button::B && button != gb::platform::Button::Start &&
+        button != gb::platform::Button::Select) return;
+    lib.wifi_abandoned = true;
+    lib.pending_wifi_action = PendingWifiAction::None;
+    lib.wifi_password.clear();
+    if (button == gb::platform::Button::B && lib.wifi_view != gb::ui::screens::WifiView::Overview) {
+      lib.wifi_view = gb::ui::screens::WifiView::Overview;
+      lib.wifi_selected = 0;
+      lib.status = "Checking Wi-Fi...";
+      ui.needs_redraw = true;
+      return;
+    }
+  }
+  if (ui.screen == gb::ui::Screen::Wifi && lib.setup.Active() &&
+      (button == gb::platform::Button::Start || button == gb::platform::Button::Select ||
+       (button == gb::platform::Button::B && lib.wifi_view == gb::ui::screens::WifiView::Overview))) {
+    lib.wifi_password.clear();
+    lib.pending_wifi_action = PendingWifiAction::None;
+    lib.setup.ReturnFromWifi(lib.wifi_connection.connected);
+    lib.status.clear();
+    ui.screen = gb::ui::Screen::Setup;
+    ui.needs_redraw = true;
+    return;
+  }
   if (ui.screen == gb::ui::Screen::Nest) {
     if (!lib.nest || lib.nest->HandleButton(button)) {
+      if (lib.setup.Active()) {
+        lib.setup.ReturnFromFamily(lib.nest && lib.nest->FamilyFilterEnabled());
+        ui.screen = gb::ui::Screen::Setup;
+        ui.needs_redraw = true;
+        return;
+      }
       ui.screen = gb::ui::Screen::Home;
       ui.home_selected = gb::ui::HomeIndex(gb::ui::HomeItem::Nest);
       RefreshContinue(db, lib, ui);
@@ -3697,8 +3975,10 @@ void HandleButton(gb::platform::Button button,
       ui.needs_redraw = true;
       return;
 
+    case gb::ui::Screen::Setup:
+    case gb::ui::Screen::NetworkAccess:
     case gb::ui::Screen::Nest:
-      return;  // Handled above, including Nest's contextual Start and Select.
+      return;  // These controllers own their Start and Select shortcuts.
 
     case gb::ui::Screen::SystemMenu:
       if (button == gb::platform::Button::Up || button == gb::platform::Button::Down)
@@ -3864,6 +4144,7 @@ void HandleButton(gb::platform::Button button,
           lib.status = lib.settings.show_diagnostics ? "diag on" : "diag off";
         } else if (lib.settings_selected == 1) {
           lib.settings.show_hidden_games = !lib.settings.show_hidden_games;
+          LoadSystems(db, lib);
           ReloadGameList(db, lib);
           lib.status = lib.settings.show_hidden_games ? "hidden visible" : "hidden hidden";
         } else if (lib.settings_selected == 2) {
@@ -3886,9 +4167,13 @@ void HandleButton(gb::platform::Button button,
           ui.screen = gb::ui::Screen::InputSetup;
           lib.status = "Input setup";
         } else if (lib.settings_selected == 5) {
+          lib.setup.Open(std::filesystem::path(args.db_path).parent_path(), true);
+          ui.screen = gb::ui::Screen::Setup;
+          lib.status.clear();
+        } else if (lib.settings_selected == 6) {
           lib.settings.menu_sounds = !lib.settings.menu_sounds;
           lib.status = "Save Settings to keep changes";
-        } else if (lib.settings_selected == 6) {
+        } else if (lib.settings_selected == 7) {
           lib.settings.menu_animations = !lib.settings.menu_animations;
           lib.status = "Save Settings to keep changes";
         } else {
@@ -3923,15 +4208,11 @@ void HandleButton(gb::platform::Button button,
           return;
         }
       }
-      if (button == gb::platform::Button::Up) {
+      if (button == gb::platform::Button::Up || button == gb::platform::Button::Down) {
+        const int count = static_cast<int>(BuildToolsRows(lib).size());
+        const int delta = button == gb::platform::Button::Up ? -1 : 1;
         lib.tools_exit_confirm = false;
-        lib.tools_selected = (lib.tools_selected + 11) % 12;
-        ui.needs_redraw = true;
-        return;
-      }
-      if (button == gb::platform::Button::Down) {
-        lib.tools_exit_confirm = false;
-        lib.tools_selected = (lib.tools_selected + 1) % 12;
+        lib.tools_selected = (lib.tools_selected + count + delta) % count;
         ui.needs_redraw = true;
         return;
       }
@@ -3956,15 +4237,28 @@ void HandleButton(gb::platform::Button button,
       break;
 
     case gb::ui::Screen::Update: {
-      const bool busy = UpdateIsBusy(lib.update_status);
-      if (button == gb::platform::Button::A && !busy) {
-        const bool available = lib.update_status.os_updates > 0 ||
-                               lib.update_status.shell_update || UpdateNeedsRestart(lib.update_status);
-        StartUpdateAction(lib, available);
+      auto& games = lib.game_updates;
+      if (button == gb::platform::Button::A) {
+        if (UpdateNeedsRestart(lib.update_status)) {
+          StartUpdateAction(lib, true);
+        } else if (!games.offers.empty()) {
+          games.task = GameUpdates::Task::Install;
+          games.install_system = SystemOffered(lib);
+        } else {
+          StartUpdateAction(lib, SystemOffered(lib));
+        }
         ui.needs_redraw = true;
         return;
       }
-      if (button == gb::platform::Button::B && !busy) {
+      if (!UpdateNeedsRestart(lib.update_status) && UpdatesAvailable(lib)) {
+        const bool system_only = button == gb::platform::Button::Y && SystemOffered(lib) && !games.offers.empty();
+        if (button == gb::platform::Button::X || system_only) {
+          StartUpdateAction(lib, system_only);
+          ui.needs_redraw = true;
+          return;
+        }
+      }
+      if (button == gb::platform::Button::B) {
         ui.screen = gb::ui::Screen::Tools;
         ui.needs_redraw = true;
         return;
@@ -4115,6 +4409,7 @@ void HandleButton(gb::platform::Button button,
             QueueWifiAction(lib, PendingWifiAction::RefreshStatus, "Checking Wi-Fi...");
           } else if (network.security == WifiSecurity::Password) {
             lib.wifi_view = WifiView::Password;
+            lib.wifi_network_index = lib.wifi_selected;
             lib.wifi_selected = 0;
             lib.wifi_keyboard_page = 0;
             lib.status.clear();
@@ -4160,11 +4455,13 @@ void HandleButton(gb::platform::Button button,
             lib.status = "Enter the network password";
           } else {
             lib.wifi_view = WifiView::Networks;
+            lib.wifi_selected = lib.wifi_network_index;
             QueueWifiAction(lib, PendingWifiAction::Connect,
                             "Connecting to " + lib.wifi_selected_ssid + "...");
           }
         } else if (button == gb::platform::Button::B) {
           lib.wifi_view = WifiView::Networks;
+          lib.wifi_selected = lib.wifi_network_index;
           lib.wifi_password.clear();
         } else {
           break;
@@ -4618,8 +4915,9 @@ void DrawUpdateNotice(gb::render::Surface240& surface,
                       const LibraryState& lib,
                       const gb::ui::Screen screen) {
   if (gb::core::NowMs() >= lib.update_notice_until_ms ||
+      lib.setup.Active() || screen == gb::ui::Screen::NetworkAccess ||
       screen == gb::ui::Screen::Update ||
-      (lib.update_status.os_updates <= 0 && !lib.update_status.shell_update)) {
+      !UpdatesAvailable(lib)) {
     return;
   }
   // Use the home subtitle or the control strip, leaving all actions visible.
@@ -4641,6 +4939,12 @@ void DrawScreen(gb::render::Surface240& surface,
     case gb::ui::Screen::Home:
       gb::ui::screens::DrawHome(surface, state, theme);
       gb::ui::widgets::DrawContentText(surface, 16, 198, lib.status, theme.text_dim);
+      break;
+    case gb::ui::Screen::Setup:
+      lib.setup.Draw(surface, theme);
+      break;
+    case gb::ui::Screen::NetworkAccess:
+      lib.network_access.Draw(surface, theme);
       break;
     case gb::ui::Screen::Nest:
       if (lib.nest) lib.nest->Draw(surface, theme);
@@ -4722,13 +5026,41 @@ void DrawScreen(gb::render::Surface240& surface,
       break;
     }
     case gb::ui::Screen::Update: {
+      const auto& games = lib.game_updates;
+      const auto& system = lib.update_status;
+      auto phase = system.phase;
+      auto message = system.message;
+      int percent = system.progress;
+      if (games.task == GameUpdates::Task::Install) {
+        phase = "UPDATING GAMES";
+        message = games.running ? lib.nest->ProgressStage() : "Starting Nest...";
+        percent = games.running ? lib.nest->ProgressPercent() : 0;
+      } else if (!UpdateIsBusy(system) && !UpdateNeedsRestart(system)) {
+        if (games.task == GameUpdates::Task::Check) {
+          phase = "CHECKING GAMES";
+          message = "Checking Nest for new releases";
+          percent = 0;
+        } else if (!games.error.empty()) {
+          phase = games.offers.empty() ? "NEST CHECK FAILED" : "GAME UPDATE FAILED";
+          message = games.error;
+          percent = 0;
+        } else if (!games.offers.empty() && ToLower(system.phase) != "error") {
+          phase = "UPDATE AVAILABLE";
+          const auto& first = games.offers.front();
+          message = first.title + " " + first.latest_version;
+          if (games.offers.size() > 1) message += " and " + std::to_string(games.offers.size()-1) + " more";
+          percent = 100;
+        } else if (games.installed && ToLower(system.phase) != "error" && !SystemOffered(lib)) {
+          phase = "GAMES UPDATED";
+          message = std::to_string(games.installed) + (games.installed == 1 ? " game updated" : " games updated");
+          percent = 100;
+        }
+      }
       gb::ui::screens::DrawUpdate(
-          surface, theme, Ellipsize(lib.update_status.phase, 28),
-          lib.update_status.progress, lib.update_status.os_updates,
-          lib.update_status.shell_update, UpdateIsBusy(lib.update_status),
-          lib.update_status.message, GBSHELL_BUILD_COMMIT,
-          lib.update_status.installed_commit, lib.update_status.remote_commit,
-          frame_start_ms, UpdateNeedsRestart(lib.update_status));
+          surface, theme, Ellipsize(phase, 28), percent, system.os_updates,
+          system.shell_update, UpdaterBusy(lib), message, GBSHELL_BUILD_COMMIT,
+          system.installed_commit, system.remote_commit, frame_start_ms,
+          UpdateNeedsRestart(system), static_cast<int>(games.offers.size()), !games.checked);
       break;
     }
     case gb::ui::Screen::LaunchOptions: {
@@ -4838,7 +5170,7 @@ void DrawScreen(gb::render::Surface240& surface,
                                 lib.wifi_connection.ipv4, lib.wifi_connection.connected,
                                 lib.wifi_connected_signal, lib.wifi_enabled,
                                 lib.wifi_country, networks, lib.wifi_selected,
-                                keyboard_value, lib.wifi_keyboard_page, lib.status);
+                                keyboard_value, lib.wifi_keyboard_page, lib.status, lib.setup.Active());
       break;
     }
     case gb::ui::Screen::InputSetup: {
@@ -4936,7 +5268,7 @@ void DrawScreen(gb::render::Surface240& surface,
     }
   }
 
-  if (state.show_diagnostics) {
+  if (state.show_diagnostics && !lib.setup.Active() && state.screen != gb::ui::Screen::NetworkAccess) {
     const auto now = gb::core::NowMs();
     const auto ms = now - frame_start_ms;
     surface.FillRect(8, 198, 224, 34, gb::render::Rgb565(0, 0, 0));
@@ -5170,6 +5502,8 @@ gb::ui::MenuPosition CurrentPosition(const gb::ui::UIState& state, const Library
   using gb::ui::Screen;
   switch (state.screen) {
     case Screen::Home: return {0, state.home_selected};
+    case Screen::Setup: return lib.setup.Position();
+    case Screen::NetworkAccess: return lib.network_access.Position();
     case Screen::Nest: return lib.nest ? lib.nest->Position() : gb::ui::MenuPosition{};
     case Screen::GameMenu:
     case Screen::SystemMenu: return {0, lib.context_selected};
@@ -5204,12 +5538,16 @@ int RunUiLoop(const std::function<bool(gb::platform::InputFrame&, int)>& poll_in
   state.home_selected = gb::ui::HomeIndex(state.continue_available
       ? gb::ui::HomeItem::Continue : gb::ui::HomeItem::Nest);
   state.menu_return_screen = lib.browse.screen == "games" ? gb::ui::Screen::GameList : gb::ui::Screen::Systems;
+  if (args.presenter == "fbdev" && lib.setup.Open(std::filesystem::path(args.db_path).parent_path()))
+    state.screen = gb::ui::Screen::Setup;
   if (lib.tv_mode) {
     lib.tv_mode_notice_until_ms = gb::core::NowMs() + 3000;
   }
   std::uint64_t next_library_refresh_ms = gb::core::NowMs() + 2000;
 
   gb::ui::MenuMotion motion;
+  constexpr std::uint64_t kBirdIdleMs = 8000;
+  auto next_bird_ms = gb::core::NowMs() + kBirdIdleMs;
   const auto volume_file = lib.tv_mode ? std::filesystem::path{}
       : std::filesystem::path(args.db_path).parent_path() / "volume";
   // Restore before menu sounds. ALSA may still be coming up during early boot.
@@ -5271,7 +5609,9 @@ int RunUiLoop(const std::function<bool(gb::platform::InputFrame&, int)>& poll_in
       cue = MenuCue::Move;
       const bool reverse = button == Button::Left || button == Button::Up;
       if (before.carousel) {
-        if (horizontal || screen == Screen::Systems)
+        if (screen == Screen::Systems)
+          effect = reverse ? Effect::ConsoleLeft : Effect::ConsoleRight;
+        else if (horizontal)
           effect = reverse ? Effect::Left : Effect::Right;
         else
           effect = reverse ? Effect::Up : Effect::Down;
@@ -5280,6 +5620,7 @@ int RunUiLoop(const std::function<bool(gb::platform::InputFrame&, int)>& poll_in
       cue = MenuCue::Back;
     } else if (screen == Screen::GameMenu && !favorite && lib.menu_game.is_favorite) {
       cue = MenuCue::Reward;
+      effect = Effect::Favorite;
     } else if (screen == Screen::Home && button == Button::A && !state.continue_available) {
       cue = MenuCue::Unavailable;
     } else if (screen == Screen::Settings && lib.status == "settings saved") {
@@ -5290,7 +5631,7 @@ int RunUiLoop(const std::function<bool(gb::platform::InputFrame&, int)>& poll_in
     else if (!lib.pending_launch_game_id && !lib.pending_launch_retroarch_menu)
       audio.Play(cue, gb::core::NowMs());
     if (lib.settings.menu_animations && state.frame_count)
-      motion.Start(effect, before.index, gb::core::NowMs(), surface);
+      motion.Start(effect, before.index, gb::core::NowMs(), surface, after.index);
     else motion.Stop();
   };
 
@@ -5299,14 +5640,23 @@ int RunUiLoop(const std::function<bool(gb::platform::InputFrame&, int)>& poll_in
   const auto leave_menu = [&] {
     motion.Stop();
     if (lib.settings.menu_animations) {
-      if (lib.settings.menu_sounds) audio.Play(gb::platform::MenuCue::Open, gb::core::NowMs());
-      gb::ui::FadeOut(surface, present);
+      std::unique_ptr<gb::render::Surface240> cover;
+      if (lib.pending_launch_game_id > 0) {
+        cover = std::make_unique<gb::render::Surface240>();
+        gb::ui::screens::DrawLaunchCover(*cover, theme, lib.menu_game.box_art_path);
+      }
+      if (lib.settings.menu_sounds) audio.Play(gb::platform::MenuCue::Launch, gb::core::NowMs());
+      gb::ui::FadeOut(surface, [&](const gb::render::Surface240& frame) {
+        audio.Update(gb::core::NowMs(), 0);
+        present(frame);
+      }, cover.get());
     }
     audio.Close();
     surface.Clear(0);
     present(surface);
   };
   const auto return_to_menu = [&] {
+    next_bird_ms = gb::core::NowMs() + kBirdIdleMs;
     if (lib.settings.menu_sounds) audio.Prepare();
     if (lib.settings.menu_animations)
       motion.Start(gb::ui::MenuMotion::Effect::Forward, -1, gb::core::NowMs(), surface);
@@ -5317,8 +5667,10 @@ int RunUiLoop(const std::function<bool(gb::platform::InputFrame&, int)>& poll_in
   while (state.running) {
     gb::platform::InputFrame frame;
 
-    const bool update_busy = state.screen == gb::ui::Screen::Update && UpdateIsBusy(lib.update_status);
-    const int idle_ms = update_busy ? 100 : (lib.nest && lib.nest->Busy() ? 33 : 250);
+    const bool update_busy = state.screen == gb::ui::Screen::Update && UpdaterBusy(lib);
+    const bool worker_busy = (lib.nest && lib.nest->Busy()) || lib.setup.Busy() ||
+                             lib.network_access.Busy() || lib.wifi_work.valid();
+    const int idle_ms = update_busy ? 100 : (worker_busy ? 33 : 250);
     const auto now_ms = gb::core::NowMs();
     if (audio_output.valid() &&
         audio_output.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
@@ -5330,6 +5682,7 @@ int RunUiLoop(const std::function<bool(gb::platform::InputFrame&, int)>& poll_in
     if (volume_attempts && now_ms >= next_volume_attempt_ms) restore_volume();
     const int wait_ms = audio.Update(now_ms, state.needs_redraw ? 0 : motion.WaitMs(now_ms, idle_ms));
     const bool has_input = poll_input(frame, wait_ms);
+    if (has_input) next_bird_ms = gb::core::NowMs() + kBirdIdleMs;
 
     if (frame.devices_changed) {
       lib.status = "Input devices: " + std::to_string(lib.input_devices.size());
@@ -5477,7 +5830,7 @@ int RunUiLoop(const std::function<bool(gb::platform::InputFrame&, int)>& poll_in
     // Always present feedback before external commands, database jobs or network
     // setup. Do this before even the routine background refreshes below.
     if (lib.update_action_pending || lib.pending_tool_action >= 0 ||
-        lib.pending_scrape_begin || lib.pending_wifi_action != PendingWifiAction::None ||
+        lib.pending_scrape_begin ||
         lib.pending_bluetooth_action != PendingBluetoothAction::None ||
         lib.pending_launch_game_id != 0 || lib.pending_launch_retroarch_menu) {
       // Never leave a half-faded message on screen during blocking work.
@@ -5510,15 +5863,19 @@ int RunUiLoop(const std::function<bool(gb::platform::InputFrame&, int)>& poll_in
       continue;
     }
     if (PollUpdateAction(lib)) state.needs_redraw = true;
-    if (state.screen == gb::ui::Screen::Update && UpdateIsBusy(lib.update_status))
+    if (state.screen == gb::ui::Screen::Update && UpdaterBusy(lib))
       state.needs_redraw = true;
 
+    if (lib.setup.Tick()) state.needs_redraw = true;
+    if (lib.network_access.Tick() && state.screen == gb::ui::Screen::NetworkAccess)
+      state.needs_redraw = true;
     PollNest(db, lib, state, args);
+    PollGameUpdates(lib, state, args);
 
     RememberBrowse(lib, state);
     if (lib.browse != lib.saved_browse) {
       if (lib.browse_changed_ms == 0) lib.browse_changed_ms = gb::core::NowMs();
-      if (gb::core::NowMs() - lib.browse_changed_ms >= 1000) {
+      if (gb::core::NowMs() - lib.browse_changed_ms >= (motion.Active() ? 1500 : 1000)) {
         std::string error;
         if (gb::core::SaveBrowseState(args.db_path, lib.browse, error)) lib.saved_browse = lib.browse;
         else gb::core::Log(gb::core::LogLevel::Warn, "Browse position: " + error);
@@ -5534,7 +5891,7 @@ int RunUiLoop(const std::function<bool(gb::platform::InputFrame&, int)>& poll_in
       state.needs_redraw = true;
     }
     if (lib.update_last_read_ms == 0 ||
-        update_now_ms - lib.update_last_read_ms >= 1000) {
+        update_now_ms - lib.update_last_read_ms >= (motion.Active() && !update_busy ? 1500 : 1000)) {
       if (ReadUpdateStatus(lib)) state.needs_redraw = true;
       lib.update_last_read_ms = update_now_ms;
     }
@@ -5543,12 +5900,22 @@ int RunUiLoop(const std::function<bool(gb::platform::InputFrame&, int)>& poll_in
     // visible catalog as well, so uploads appear without restarting the shell
     // or visiting the manual Rescan tool.
     const auto library_now_ms = gb::core::NowMs();
-    if (library_now_ms >= next_library_refresh_ms) {
+    // Give short animations a chance to settle before reading the catalog.
+    // Holding a direction must never postpone a refresh indefinitely.
+    if (library_now_ms >= next_library_refresh_ms + (motion.Active() ? 500 : 0)) {
       const auto before = LibraryUiSignature(lib);
       const auto continue_before = state.continue_title;
       RefreshContinue(db, lib, state);
       if (continue_before != state.continue_title) state.needs_redraw = true;
       LoadSystems(db, lib);
+      if (state.screen == gb::ui::Screen::GameList &&
+          lib.game_list_view == GameListView::System &&
+          std::none_of(lib.systems.begin(), lib.systems.end(), [&](const auto& system) {
+            return system.id == lib.current_system_id;
+          })) {
+        state.screen = gb::ui::Screen::Systems;
+        state.needs_redraw = true;
+      }
       if (state.screen == gb::ui::Screen::GameList) {
         const auto previous_art = lib.details.box_art_path;
         ReloadGameList(db, lib);
@@ -5591,36 +5958,7 @@ int RunUiLoop(const std::function<bool(gb::platform::InputFrame&, int)>& poll_in
       continue;
     }
 
-    if (lib.pending_wifi_action != PendingWifiAction::None) {
-      if (state.needs_redraw) {
-        const auto frame_start_ms = gb::core::NowMs();
-        surface.ClearDirtyRects();
-        DrawScreen(surface, state, theme, frame_start_ms, lib);
-        present(surface);
-        state.needs_redraw = false;
-        ++state.frame_count;
-      }
-      std::string wifi_status;
-      ExecuteWifiAction(lib, wifi_status);
-      lib.pending_wifi_action = PendingWifiAction::None;
-      lib.status = wifi_status;
-      state.needs_redraw = true;
-      continue;
-    }
-
-    if (state.screen == gb::ui::Screen::Wifi && lib.wifi_view == gb::ui::screens::WifiView::Overview &&
-        gb::core::NowMs() - lib.wifi_last_status_ms >= 5000) {
-      const auto previous = lib.wifi_connection;
-      const auto signal = lib.wifi_connected_signal;
-      const auto enabled = lib.wifi_enabled;
-      std::string wifi_status;
-      RefreshWifiStatus(lib, wifi_status, false);
-      if (lib.wifi_connection != previous || lib.wifi_enabled != enabled) {
-        lib.status = std::move(wifi_status);
-        state.needs_redraw = true;
-      }
-      if (lib.wifi_connected_signal != signal) state.needs_redraw = true;
-    }
+    PollWifi(lib, state);
 
     if (lib.pending_bluetooth_action != PendingBluetoothAction::None) {
       if (state.needs_redraw) {
@@ -5696,6 +6034,11 @@ int RunUiLoop(const std::function<bool(gb::platform::InputFrame&, int)>& poll_in
     }
 
     const auto frame_start_ms = gb::core::NowMs();
+    if (state.screen == gb::ui::Screen::Home && lib.settings.menu_animations &&
+        frame_start_ms >= next_bird_ms && !motion.Active()) {
+      motion.Start(gb::ui::MenuMotion::Effect::Mascot, -1, frame_start_ms, surface);
+      next_bird_ms = frame_start_ms + kBirdIdleMs;
+    }
     if (!state.needs_redraw && motion.WaitMs(frame_start_ms, idle_ms) > 0) continue;
 
     surface.ClearDirtyRects();
@@ -5751,7 +6094,7 @@ int RunSdl(const Args& args, gb::db::Database& db, LibraryState& lib) {
       [&](const gb::render::Surface240& surface) { presenter.Present(surface); },
       [&](const int game_id, std::string& status) {
         std::string error;
-        if (!WriteActiveRetroArchInputConfig(args, lib, error)) {
+        if (!WriteActiveRetroArchInputConfig(args, lib, error, RetroArchInputUse::Game)) {
           status = "INPUT CONFIG FAILED";
           gb::core::Log(gb::core::LogLevel::Error, error);
           return 1;
@@ -5824,7 +6167,7 @@ int RunFbdev(const Args& args, gb::db::Database& db, LibraryState& lib) {
       [&](const gb::render::Surface240& surface) { presenter.Present(surface); },
       [&](const int game_id, std::string& status) {
         std::string error;
-        if (!WriteActiveRetroArchInputConfig(args, lib, error)) {
+        if (!WriteActiveRetroArchInputConfig(args, lib, error, RetroArchInputUse::Game)) {
           status = "INPUT CONFIG FAILED";
           gb::core::Log(gb::core::LogLevel::Error, error);
           return 1;

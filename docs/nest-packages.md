@@ -119,7 +119,8 @@ Python games.
    sha256sum ../drop-grid-2.0.zip
    ```
 
-5. Upload that ZIP to Cloudflare. Update the store's download path,
+5. For an existing game, use the version upload below. If maintaining the
+   storage and catalog manually, upload the ZIP to Cloudflare and update the store's download path,
    `download.size_bytes`, and `download.sha256` to match the uploaded bytes.
    Bump the catalog `version` and `download.version` together so existing
    installations see the update. Prefer a versioned download path to avoid
@@ -129,6 +130,27 @@ Nest rejects incomplete metadata, size/hash mismatches, and invalid manifests
 before changing an installed game. Updates stage and validate a complete new
 package, then replace that game's folder; cancellation or failure restores the
 previous package and registration.
+
+### Submitting a new version
+
+The developer portal's Worker accepts an authenticated multipart `POST` to
+`/api/my/games/<slug>/versions` from the owner or an administrator. Send
+`version` (a new, increasing version), `game_zip` (the complete ZIP), and
+optional `notes` (one change per line). The Worker validates the ZIP, computes
+its size and SHA-256, and stores a versioned release. Keep publishing
+credentials on the build host.
+
+An upload returns a receipt for a **pending** submission. The current Worker
+sets the game listing itself to pending, which can hide the existing release
+until approval. After approval, check the listing in `/api/catalog` and
+confirm that `/api/game/<slug>` returns the expected version, download version,
+size and SHA-256. Test an upgrade from the previous release with an existing save.
+
+Use distinct stable slugs for demo and full editions. Preinstall the full
+edition as a registered Nest package so System Update can match its slug and
+version. Public catalog entries and CDN paths do not enforce ownership.
+Restrict access to full-edition metadata and downloads on the server before
+publishing exclusive content.
 
 ## Library and diagnostics
 

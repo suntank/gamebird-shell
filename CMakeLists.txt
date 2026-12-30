@@ -55,6 +55,15 @@ if(GBSHELL_SPLASH_ONLY)
   return()
 endif()
 
+# Kit updates remove the optional theme before compiling. Keep the original
+# Tweetrix PNG in the executable, including on cross builds without host tools.
+set(TWEETRIX_PNG "${CMAKE_CURRENT_SOURCE_DIR}/assets/ui/Tweetrix.png")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${TWEETRIX_PNG}")
+file(READ "${TWEETRIX_PNG}" TWEETRIX_HEX HEX)
+string(REGEX REPLACE "(..)" "0x\\1," TWEETRIX_BYTES "${TWEETRIX_HEX}")
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/tweetrix.png.inc" CONTENT "${TWEETRIX_BYTES}\n")
+set_property(SOURCE src/ui/widgets/chrome.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}")
+
 set(GBSHELL_BUILD_COMMIT "" CACHE STRING "Commit used for this shell build")
 if(NOT GBSHELL_BUILD_COMMIT)
   execute_process(COMMAND git rev-parse HEAD WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -177,6 +186,7 @@ if(BUILD_TESTING)
   target_link_libraries(browser_screens_test PRIVATE PNG::PNG JPEG::JPEG)
   target_compile_options(browser_screens_test PRIVATE -Wall -Wextra -Wpedantic)
   add_test(NAME browser_screens_test COMMAND browser_screens_test)
+  set_tests_properties(browser_screens_test PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
 
   add_executable(artwork_index_test
     tests/artwork_index_test.cpp
@@ -260,6 +270,8 @@ add_library(gbshell_runtime OBJECT
   src/ui/screens/wifi.cpp
   src/ui/screens/update.cpp
   src/ui/screens/nest.cpp
+  src/ui/screens/setup.cpp
+  src/ui/screens/network_access.cpp
   src/ui/widgets/list.cpp
   src/ui/widgets/chrome.cpp
   src/ui/widgets/grid.cpp
@@ -409,17 +421,29 @@ if(BUILD_TESTING)
   target_compile_options(play_session_test PRIVATE -Wall -Wextra -Wpedantic)
   add_test(NAME play_session_test COMMAND play_session_test)
 
+  foreach(screen IN ITEMS setup network_access)
+    add_executable(${screen}_test tests/${screen}_test.cpp)
+    target_link_libraries(${screen}_test PRIVATE gbshell_runtime)
+    target_compile_options(${screen}_test PRIVATE -Wall -Wextra -Wpedantic)
+    add_test(NAME ${screen}_test COMMAND ${screen}_test)
+  endforeach()
+
   add_executable(shell_flow_test tests/shell_flow_test.cpp)
   set_source_files_properties(tests/shell_flow_test.cpp PROPERTIES COMPILE_OPTIONS "-O0")
   target_include_directories(shell_flow_test PRIVATE src)
   target_link_libraries(shell_flow_test PRIVATE gbshell_runtime)
   target_compile_options(shell_flow_test PRIVATE -Wall -Wextra -Wpedantic)
   add_test(NAME shell_flow_test COMMAND shell_flow_test)
+  set_tests_properties(shell_flow_test PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
 endif()
 
 if(BUILD_TESTING)
   find_package(Python3 COMPONENTS Interpreter)
   if(Python3_Interpreter_FOUND)
+    foreach(feature IN ITEMS identity access install_setup check_kit_image grow_data kit_initramfs kit_assembly)
+      add_test(NAME ${feature}_test
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/${feature}_test.py)
+    endforeach()
     add_test(NAME updater_test
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/updater_test.py ${CMAKE_CURRENT_SOURCE_DIR}/scripts/gamebird-updater.sh)
     if(GBSHELL_BUILD_SERVICES)

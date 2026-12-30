@@ -11,6 +11,9 @@ pending_install="$state_dir/pending-shell-install"
 shell_dir=/home/gamebird/gamebird-shell
 work_dir="$state_dir/work"
 lower_root=/media/root-ro
+kit_profile=/etc/gamebird/kit
+# Version 1 supports the theme-free UI, bsnes and automatic N64 profiles.
+kit_profile_version=1
 repo_slug=suntank/gamebird-shell
 api_url="https://api.github.com/repos/$repo_slug/commits/main"
 boot_id=$(cat /proc/sys/kernel/random/boot_id)
@@ -210,6 +213,8 @@ install_shell_payload() {
     install -D -m 0644 "$unit" "/etc/systemd/system/$(basename "$unit")"
   done
 
+  python3 -I "$source_dir/scripts/install-setup.py" --root / >>"$log_file" 2>&1
+
   write_status "INSTALLING BOOT SPLASH" 92 0 1 1 \
     "Preparing the early Game Bird screen" "$remote_commit"
   # This phase already runs in the protected root with writable firmware.
@@ -318,6 +323,18 @@ install_updates() {
       return 1
     }
     source_dir="$work_dir/source"
+    # The downloaded installer replaces this script. A kit must never hand
+    # control to a pre-kit installer or keep its noncommercial theme archive.
+    if [[ -f "$kit_profile" ]]; then
+      rm -f "$work_dir/gamebird-shell.tar.gz"
+      rm -f "$source_dir"/assets/system-art/*.png "$source_dir"/assets/ui/systemback.{png,rgb565}
+      if [[ ! -f "$source_dir/scripts/install-setup.py" ]] ||
+         ! grep -Fxq "kit_profile_version=$kit_profile_version" "$source_dir/scripts/gamebird-updater.sh" ||
+         ! grep -Fq 'bsnes_mercury_performance_libretro.so' "$source_dir/config/systems.d/snes.json"; then
+        write_status "ERROR" 0 "$os_count" 0 0 "Shell release lacks Game Bird kit support"
+        return 1
+      fi
+    fi
   fi
 
   write_status "PREPARING" 15 "$os_count" "$shell_update" 1 \
@@ -375,6 +392,9 @@ install_updates() {
     printf '%s\n' "$verified" >"$installed_version.tmp"
     mv -f "$installed_version.tmp" "$installed_version"
     installed_commit=$verified
+    if [[ -f "$kit_profile" ]]; then
+      rm -rf "$work_dir/build" "$work_dir/source"
+    fi
   fi
   cleanup_mounts
   trap - EXIT

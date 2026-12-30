@@ -59,6 +59,33 @@ gb::db::ScanStats Scan(gb::db::Database& db,
 }  // namespace
 
 int main() {
+  {
+    namespace fs = std::filesystem;
+    TempTree tree;
+    const auto roms = tree.path / "roms";
+    const auto profiles = fs::path(__FILE__).parent_path().parent_path() / "config/systems.d";
+    gb::db::Database catalog;
+    Expect(catalog.Open((tree.path / "catalog.db").string()) && catalog.InitSchema(), "create kit library");
+    for (const char* name : {"gb/test.GB", "gbc/test.gbc", "gba/test.gba", "nes/test.nes",
+                             "genesis/test.md", "genesis/test.bin", "genesis/test.gen", "nes/test.zip",
+                             "gb/test.srm", "gb/._test.gb", "gba/wrong.nes", "unassigned.zip", "loose.bin"}) {
+      fs::create_directories((roms / name).parent_path());
+      WriteText(roms / name, "synthetic");
+    }
+    WriteText(roms / "gb/empty.gb", "");
+    Expect(Scan(catalog, roms, profiles).present_games == 8, "scan only valid folder and extension pairs");
+    std::vector<gb::db::GameSummary> games;
+    for (const std::string id : {"gb", "gbc", "gba", "nes", "genesis"}) {
+      const unsigned count = id == "genesis" ? 3 : id == "nes" ? 2 : 1;
+      Expect(catalog.ListGamesBySystem(id, false, games) && games.size() == count, id + " scan");
+    }
+    fs::remove(roms / "gb/test.GB");
+    Scan(catalog, roms, profiles);
+    Expect(catalog.ListGamesBySystem("gb", true, games) && games.empty(), "last removal leaves no GB games");
+    WriteText(roms / "gb/test.GB", "restored");
+    Scan(catalog, roms, profiles);
+    Expect(catalog.ListGamesBySystem("gb", false, games) && games.size() == 1, "re-added GB game reappears");
+  }
   TempTree temp;
   const auto systems = temp.path / "systems.d";
   const auto root = temp.path / "roms";

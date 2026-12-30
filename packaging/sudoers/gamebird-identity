@@ -1,0 +1,4 @@
+# Only the boot service may request restore. The helper validates each value.
+gamebird ALL=(root) NOPASSWD: /usr/local/lib/gamebird/gamebird-identity ^hostname [A-Za-z0-9-]+$
+gamebird ALL=(root) NOPASSWD: /usr/local/lib/gamebird/gamebird-identity ^timezone [A-Za-z0-9_+/-]+$
+gamebird ALL=(root) NOPASSWD: /usr/local/lib/gamebird/gamebird-identity ^country [A-Z][A-Z]$

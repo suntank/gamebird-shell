@@ -192,6 +192,7 @@ int ValidateAllLaunches(gb::db::Database& db) {
       continue;
     }
 
+    gb::core::SelectN64FastMode(db.Path(), launch);
     const auto issues = gb::core::ValidateEffectiveLaunch(launch);
     bool has_error = false;
     for (const auto& issue : issues) {
@@ -280,7 +281,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   if (gb::core::SelectN64FastMode(args.db_path, effective, args.n64_fast)) {
-    gb::core::Log(gb::core::LogLevel::Info, "Experimental N64 Fast Mode");
+    gb::core::Log(gb::core::LogLevel::Info, effective.core_source);
   } else if (args.n64_fast) {
     gb::core::Log(gb::core::LogLevel::Warn, "N64 Fast Mode unavailable, using normal launch");
   }

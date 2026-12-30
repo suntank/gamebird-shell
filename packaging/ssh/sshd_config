@@ -1,0 +1,16 @@
+# Standalone configuration for Game Bird's opt-in LAN login. Do not inherit
+# other users, authorized keys or host keys from the image's sshd defaults.
+AddressFamily inet
+HostKey /data/system/gamebird-access/ssh_host_ed25519_key
+AllowUsers gamebird@127.0.0.1 gamebird@10.0.0.0/8 gamebird@172.16.0.0/12 gamebird@192.168.0.0/16 gamebird@169.254.0.0/16
+PermitRootLogin no
+PermitEmptyPasswords no
+AuthenticationMethods password
+PasswordAuthentication yes
+KbdInteractiveAuthentication no
+PubkeyAuthentication no
+UsePAM yes
+LoginGraceTime 30
+MaxAuthTries 3
+DisableForwarding yes
+Subsystem sftp internal-sftp

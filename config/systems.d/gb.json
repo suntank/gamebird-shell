@@ -1,0 +1,12 @@
+{
+  "id": "gb",
+  "name": "Game Boy",
+  "rom_extensions": [
+    ".gb",
+    ".zip",
+    ".7z"
+  ],
+  "launch_type": "retroarch",
+  "launch_template": "retroarch --appendconfig /home/gamebird/gamebird-shell/config/retroarch-gamebird.cfg|/home/gamebird/gamebird-shell/config/retroarch-gb.cfg|/run/gamebird-retroarch-input.cfg -L /home/gamebird/.config/retroarch/cores/mgba_libretro.so {rom_path}",
+  "extra_args": ""
+}

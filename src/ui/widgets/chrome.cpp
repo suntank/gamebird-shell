@@ -2,8 +2,8 @@
 
 #include <array>
 #include <cmath>
+#include <numbers>
 
-#include "render/assets.h"
 #include "render/image_cache.h"
 
 namespace gb::ui::widgets {
@@ -21,11 +21,65 @@ void DrawSparkle(render::Surface240& surface, int x, int y, int radius,
 }
 
 void DrawBird(render::Surface240& surface, render::Rect bounds) {
-  static render::ImageCache images(1);
-  std::string error;
-  if (const auto* bird = images.LoadPng(render::BundledSystemArt("apps-icon.png").string(), error))
-    render::BlitImageFit(surface, *bird, bounds, std::nullopt, true);
+  static constexpr std::uint8_t png[] = {
+#include "tweetrix.png.inc"
+  };
+  static const auto tweetrix = render::DecodeEmbeddedPng(png);
+  render::BlitImageFit(surface, tweetrix, bounds, std::nullopt);
 }
+
+namespace {
+
+void DrawHeaderBird(render::Surface240& surface, const render::Theme& theme) {
+  const float idle = theme.mascot;
+  const float flight = std::clamp((idle - .15f) / .85f, 0.f, 1.f);
+  // Keep the complete sprite in the 30 fixed header rows, even at takeoff.
+  const float menu_hop = 8 * theme.glint * (1 - theme.glint);
+  const int hop = std::lround(std::max(menu_hop, 8 * flight * (1 - flight)));
+  const render::Rect bounds{195, 2 - hop, 35, 28};
+  DrawSparkle(surface, 190, 14, 2 + hop / 2, theme.gold);
+  DrawBird(surface, bounds);
+  if (idle <= 0.f || idle >= 1.f) return;
+
+  // Animate only the expected eye and feather pixels in the native sprite.
+  const auto pixel = [&](int x, int y) -> std::uint16_t& {
+    return surface.Pixels()[(bounds.y + y) * render::kSurfaceWidth + bounds.x + x];
+  };
+  constexpr auto ink = Rgb565(38, 28, 102);
+  constexpr auto cyan = Rgb565(33, 202, 243);
+  if (pixel(24, 7) != ink || pixel(11, 14) != cyan) return;
+
+  // Blink just before takeoff, closing to a smiling arc.
+  const float blink = std::abs(idle - .15f);
+  if (blink < .12f) {
+    const int lid = blink < .07f ? 3 : 1;
+    surface.FillRect(bounds.x + 22, bounds.y + 4, 5, lid, cyan);
+    surface.FillRect(bounds.x + 22, bounds.y + 10 - lid, 5, lid, cyan);
+    if (lid == 3) {
+      surface.FillRect(bounds.x + 23, bounds.y + 6, 3, 1, ink);
+      pixel(22, 7) = pixel(26, 7) = ink;
+    }
+  }
+
+  // Two wing beats. Lift the original feathers by whole pixels, tapering
+  // from the wingtip to the shoulder so the wing stays attached.
+  struct Feather { int top, bottom; };
+  constexpr Feather wing[] = {
+      {14,15}, {13,15}, {12,16}, {11,16}, {11,16}, {11,16}, {10,16}, {10,16},
+      {9,16},  {9,16},  {9,17},  {9,18},  {10,18}, {10,18}, {11,17}, {12,16}};
+  const float lift = 5.f * std::abs(std::sin(2 * std::numbers::pi_v<float> * flight));
+  for (int x = 5; x < 21; ++x) {
+    const int rise = std::lround(lift * (21 - x) / 16);
+    if (!rise) continue;
+    const auto [top, bottom] = wing[x - 5];
+    for (int y = top; y <= bottom; ++y)
+      pixel(x, y - rise) = (x == 5 || y == top || y == bottom) ? ink : pixel(x, y);
+    for (int y = bottom - rise + 1; y <= bottom; ++y)
+      pixel(x, y) = (y == bottom && x >= 13) ? Rgb565(6, 119, 222) : cyan;
+  }
+}
+
+}  // namespace
 
 void DrawMenuFrame(render::Surface240& surface, const render::Theme& theme,
                    std::string_view title) {
@@ -38,12 +92,9 @@ void DrawMenuFrame(render::Surface240& surface, const render::Theme& theme,
   } else {
     DrawText(surface, 16, 13, FitLabel(title, 204), theme.text);
   }
-  if (title.size() <= 19) {
-    const int hop = std::lround(12 * theme.glint * (1 - theme.glint));
-    DrawBird(surface, {197, 4 - hop, 27, 22});
-    DrawSparkle(surface, 192, 14, 2 + hop / 2, theme.gold);
-  }
-  surface.FillRect(16, 28, 208, 1, theme.panel_border);
+  const bool show_bird = title.size() <= 19;
+  if (show_bird) DrawHeaderBird(surface, theme);
+  surface.FillRect(16, 28, show_bird ? 174 : 208, 1, theme.panel_border);
   surface.FillRect(16, 28, 32, 1, theme.accent);
 }
 
@@ -102,10 +153,21 @@ void DrawProgress(render::Surface240& surface, const render::Theme& theme,
   for (int x = 10; x < width; x += 10) surface.FillRect(18 + x, y + 2, 1, 8, theme.bg);
 }
 
-int SelectionOffset(const render::Theme& theme, int current, int first, int step) {
-  // Wraps and scrolling windows already move the contents under the cursor.
-  if (theme.previous_index < first || std::abs(theme.previous_index - current) != 1) return 0;
-  return std::lround((theme.previous_index - current) * step * theme.travel);
+ListWindow ScrollingList(const render::Theme& theme, int current, int count,
+                         int visible, int step, int anchor) {
+  if (count <= 0) return {};
+  float cursor = current;
+  if (theme.cursor >= 0.f) cursor = theme.cursor;
+  else if (theme.previous_index >= 0 && std::abs(theme.previous_index - current) == 1)
+    cursor += (theme.previous_index - current) * theme.travel;
+  cursor = std::clamp(cursor, 0.f, float(count - 1));
+  // Scroll the labels and scrollbar together once the highlight reaches
+  // its anchor. Draw a partial row at each edge, clipped to the viewport.
+  const float scroll = std::clamp(cursor - anchor, 0.f, float(std::max(0, count - visible)));
+  const int first = static_cast<int>(scroll);
+  const int shift = std::lround((scroll - first) * step);
+  const int rows = std::min(visible + (shift > 0), count - first);
+  return {first, rows, shift, int(std::lround((cursor - scroll) * step)), scroll};
 }
 
 void DrawSelection(render::Surface240& surface, const render::Theme& theme,

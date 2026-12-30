@@ -1,0 +1,12 @@
+{
+  "id": "nes",
+  "name": "NES",
+  "rom_extensions": [
+    ".nes",
+    ".zip",
+    ".7z"
+  ],
+  "launch_type": "retroarch",
+  "launch_template": "retroarch --appendconfig /home/gamebird/gamebird-shell/config/retroarch-gamebird.cfg|/home/gamebird/gamebird-shell/config/retroarch-nes.cfg|/run/gamebird-retroarch-input.cfg -L /home/gamebird/.config/retroarch/cores/quicknes_libretro.so {rom_path}",
+  "extra_args": ""
+}

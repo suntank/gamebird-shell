@@ -1,5 +1,7 @@
 #include "render/theme.h"
 
+#include <algorithm>
+
 #include "render/surface_240.h"
 #include "render/assets.h"
 #include "render/image_cache.h"
@@ -42,7 +44,24 @@ void DrawThemeBackground(Surface240& surface, const Theme& theme) {
     surface.BlitScaled(background->pixels.data(), background->width, background->height,
                        0, 0, surface.Width(), surface.Height());
   } else {
-    surface.Clear(theme.bg);
+    // Reuse the wallpaper buffer for a dark, dithered glow and a fine dot grid.
+    // No frame-by-frame shading work on the handheld.
+    static auto base = -1;
+    if (base != theme.bg) {
+      base = theme.bg;
+      for (int y = 0; y < kSurfaceHeight; ++y) {
+        for (int x = 0; x < kSurfaceWidth; ++x) {
+          const int dx = x - 174, dy = y - 38;
+          const int glow = std::max(0, 58 - (dx * dx + dy * dy) / 720);
+          const int grain = ((x ^ y) & 1) * 4;
+          const int dot = x % 16 == 7 && y % 16 == 7 ? 16 : 0;
+          pixels[y * kSurfaceWidth + x] = Mix565(theme.bg, Rgb565(46, 135, 221),
+                                                glow + grain + dot);
+        }
+      }
+    }
+    surface.BlitScaled(pixels.data(), kSurfaceWidth, kSurfaceHeight, 0, 0,
+                       surface.Width(), surface.Height());
   }
 }
 

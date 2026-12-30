@@ -1,14 +1,12 @@
 # Bundled system artwork
 
-Copied from the local Pixel TFT theme supplied for GameBird Shell. The PNGs are
-unchanged. `snes`, `n64`, and `psx` console/logo pairs retain their system IDs;
-the theme's `gamebird` pair is named `apps-icon.png` and `apps-logo.png` to match
-the shell's native apps system. No additional systems are enabled.
+`apps-icon.png` links to the [original Game Bird Tweetrix sprite](../ui/SOURCE.md#tweetrix).
+The shell also embeds that sprite for kits without the theme.
 
-GameBird Shell changes the presentation: it fits the visible artwork bounds,
-composites transparency against the UI wallpaper,
-and reuses the GameBird console image for Nest's bird mark. The artwork remains
-under the original terms below; this notice covers these artwork files.
+The `snes`, `n64` and `psx` console and logo pairs and the Game Bird wordmark
+(`apps-logo.png`) are unchanged PNGs from the supplied Pixel TFT theme.
+The shell fits the visible artwork bounds and composites transparency against
+the UI wallpaper. The original notice below covers those theme files.
 
 ## Original source notice
 

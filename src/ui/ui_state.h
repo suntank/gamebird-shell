@@ -16,6 +16,8 @@ enum class Screen {
   SystemMenu,
   Details,
   Settings,
+  Setup,
+  NetworkAccess,
   ScrapeProgress,
   Tools,
   InputSetup,

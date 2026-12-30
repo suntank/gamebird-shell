@@ -8,7 +8,7 @@
 #include <stdexcept>
 #include <string>
 #include <unistd.h>
-#include <openssl/sha.h>
+#include "nest_zip_fixture.h"
 namespace {
   namespace fs=std::filesystem;
   using gb::nest::detail::Json;
@@ -35,79 +35,8 @@ namespace {
     std::ifstream f(p,std::ios::binary);
     return std::string(std::istreambuf_iterator<char>(f),{});
   }
-  std::string Hash(const std::string& bytes){
-    unsigned char d[32];
-    SHA256(reinterpret_cast<const unsigned char*>(bytes.data()),bytes.size(),d);
-    std::string out;
-    const char* h="0123456789abcdef";
-    for(auto c:d){
-      out+=h[c>>4];
-      out+=h[c&15];
-    }
-    return out;
-  }
-  void LE(std::string& s,std::uint32_t n,int bytes){
-    for(int i=0;i<bytes;++i)s+=char(n>>(8*i));
-  }
-  std::uint32_t CRC(const std::string& s){
-    std::uint32_t n=~0U;
-    for(unsigned char c:s){
-      n^=c;
-      for(int i=0;i<8;++i)n=(n>>1)^((n&1)?0xedb88320:0);
-    }
-    return ~n;
-  }
-  std::string Zip(const std::map<std::string,std::string>& files, bool symlink=false){
-    std::string out,central;
-    for(const auto& [name,data]:files){
-      auto offset=out.size();
-      auto crc=CRC(data);
-      LE(out,0x04034b50,4);
-      LE(out,20,2);
-      LE(out,0,2);
-      LE(out,0,2);
-      LE(out,0,2);
-      LE(out,0,2);
-      LE(out,crc,4);
-      LE(out,data.size(),4);
-      LE(out,data.size(),4);
-      LE(out,name.size(),2);
-      LE(out,0,2);
-      out+=name;
-      out+=data;
-      LE(central,0x02014b50,4);
-      LE(central,0x0314,2);
-      LE(central,20,2);
-      LE(central,0,2);
-      LE(central,0,2);
-      LE(central,0,2);
-      LE(central,0,2);
-      LE(central,crc,4);
-      LE(central,data.size(),4);
-      LE(central,data.size(),4);
-      LE(central,name.size(),2);
-      LE(central,0,2);
-      LE(central,0,2);
-      LE(central,0,2);
-      LE(central,0,2);
-      LE(central,(symlink?0120777u:0100644u)<<16,4);
-      LE(central,offset,4);
-      central+=name;
-    }
-    auto offset=out.size();
-    out+=central;
-    LE(out,0x06054b50,4);
-    LE(out,0,2);
-    LE(out,0,2);
-    LE(out,files.size(),2);
-    LE(out,files.size(),2);
-    LE(out,central.size(),4);
-    LE(out,offset,4);
-    LE(out,0,2);
-    return out;
-  }
   gb::nest::Manifest Package(const gb::nest::Config& c,const std::string& version,const std::map<std::string,std::string>& files,bool link=false){
-    auto bytes=Zip(files,link);
+    auto bytes=nest_fixture::Zip(files,link);
     Write(fs::path(c.cdn_base_url.substr(7))/"game.zip",bytes);
     gb::nest::Manifest m;
     m.id=m.slug="fixture";
@@ -115,7 +44,7 @@ namespace {
     m.version=m.download.version=version;
     m.download.path="game.zip";
     m.download.size_bytes=bytes.size();
-    m.download.sha256=Hash(bytes);
+    m.download.sha256=nest_fixture::Hash(bytes);
     return m;
   }
   void JsonTests(){
@@ -157,6 +86,8 @@ namespace {
     page=service.FetchCatalog(q);
     Check(page.offline&&page.entries.size()==1&&page.entries[0].slug=="one","offline cache applies tag and rating filters");
     Check(service.FetchManifest("one").description=="Full description","details available offline");
+    Reject([&]{service.FetchManifest("one",true);},"updates require a live manifest");
+    Reject([&]{service.FetchAllCatalog(true);},"updates cannot silently use the browsing cache");
     Check(service.SetPin("1234")&&service.ParentalLocked(),"new PIN locks content");
     page=service.FetchCatalog();
     Check(page.entries.size()==1&&!page.entries[0].mature_content,"cached mature content stays hidden when locked");
@@ -221,12 +152,23 @@ namespace {
     wrong.download.sha256=std::string(64,'0');
     Reject([&]{service.Install(wrong);},"reject incorrect checksum");
     Check(Read(game/"assets/data.txt")=="original","integrity failure leaves installed version untouched");
+    const auto api=fs::path(c.api_base_url.substr(7));
+    Write(api/"api/catalog",R"({"games":[{"id":"fixture","title":"Fixture","version":"2.0","mature_content":true}]})");
+    Check(service.SetPin("1234") && service.CheckPackageUpdates().empty(),"locked content stays out of system checks");
+    Check(service.RemovePin("1234"),"remove test filter");
+    auto offer=service.CheckPackageUpdates().at(0);
+    Write(api/"api/game/fixture",R"({"id":"fixture","title":"Fixture","version":"2.0","download":{"version":"1.0","sha256":")"+
+          changed.download.sha256+R"(","path":"game.zip","size_bytes":)"+std::to_string(changed.download.size_bytes)+"}}");
+    Reject([&]{service.InstallUpdate(offer);},"mismatched download version must not replace a package");
     service.Install(changed);
+    Check(service.CheckPackageUpdates().empty(),"already-current games are not offered");
+    Reject([&]{service.InstallUpdate(offer);},"stale offer cannot reinstall an updated game");
     Check(Read(game/"assets/data.txt")=="updated" && !fs::exists(game/"obsolete.txt"),
           "successful update replaces only this game's package");
     Check(Read(c.data_dir/"saves/fixture/save.dat")=="user save" &&
           Read(c.games_dir/"another-game/data.txt")=="another game","updates preserve saves and other game directories");
     service.Uninstall("fixture");
+    Reject([&]{service.InstallUpdate(offer);},"stale offer cannot restore a removed game");
     Check(!fs::exists(launcher) && !fs::exists(game) &&
           Read(c.data_dir/"saves/fixture/save.dat")=="user save","uninstall removes package but preserves external saves");
     service.Install(changed);

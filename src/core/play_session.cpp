@@ -28,14 +28,17 @@ bool NonemptyFile(const fs::path& path) {
 using CartridgeCrc = std::array<unsigned char, 8>;
 constexpr CartridgeCrc kSmash{0x91, 0x6b, 0x8b, 0x5b, 0x78, 0x0b, 0x85, 0xa4};
 constexpr CartridgeCrc kExtremeG{0xfd, 0xa2, 0x45, 0xd2, 0xa7, 0x4a, 0x3d, 0x47};
-bool MatchesUsCartridge(const std::string& path, const CartridgeCrc& crc) {
+enum class Cartridge { Other, Smash, ExtremeG };
+Cartridge IdentifyCartridge(const std::string& path) {
   unsigned char header[64];
   std::ifstream input(path, std::ios::binary);
-  if (!input.read(reinterpret_cast<char*>(header), sizeof header)) return false;
+  if (!input.read(reinterpret_cast<char*>(header), sizeof header)) return Cartridge::Other;
   constexpr unsigned char magic[] = {0x80, 0x37, 0x12, 0x40};
-  return std::equal(std::begin(magic), std::end(magic), header) &&
-         std::equal(std::begin(crc), std::end(crc), header + 16) &&
-         header[62] == 'E' && header[63] == 0;
+  if (!std::equal(std::begin(magic), std::end(magic), header) ||
+      header[62] != 'E' || header[63] != 0) return Cartridge::Other;
+  if (std::equal(kSmash.begin(), kSmash.end(), header + 16)) return Cartridge::Smash;
+  if (std::equal(kExtremeG.begin(), kExtremeG.end(), header + 16)) return Cartridge::ExtremeG;
+  return Cartridge::Other;
 }
 bool AtomicText(const fs::path& path, const std::string& text, std::string& error) {
   std::error_code ec;
@@ -145,31 +148,34 @@ void AppendRetroArchConfig(std::vector<std::string>& argv, const std::string& pa
 }
 
 bool SelectN64FastMode(const std::string& db_path, EffectiveLaunch& launch, bool requested) {
-  const char* selected = std::getenv("GAMEBIRD_N64_FAST_ROM");
-  if (!requested && (!selected || launch.info.rom_path != selected)) return false;
-  if (launch.info.system_id != "n64" || launch.info.launch_type != "retroarch" ||
+  if (launch.info.system_id != "n64" || launch.info.launch_type != "retroarch" || launch.info.rom_path.empty() ||
       fs::path(launch.effective_core).filename() != "mupen64plus_libretro.so") return false;
 
   // Only the original -L template is supported. Preserve explicit overrides.
   auto flag = std::find(launch.argv.begin(), launch.argv.end(), "-L");
   if (!launch.merged_override.core_path.empty() || flag == launch.argv.end() ||
       std::next(flag) == launch.argv.end() || *std::next(flag) != launch.effective_core) return false;
+  // Default to measured profiles. Preserve the single-ROM and CLI test paths.
+  const char* selected = std::getenv("GAMEBIRD_N64_FAST_ROM");
+  if (!requested && selected && *selected && launch.info.rom_path != selected) return false;
+  const auto cartridge = IdentifyCartridge(launch.info.rom_path);
+  if (cartridge == Cartridge::Other && !requested && !(selected && *selected)) return false;
+  const auto cores = fs::path(launch.effective_core).parent_path();
   const char* spi = std::getenv("GAMEBIRD_N64_SPI");
-  if (MatchesUsCartridge(launch.info.rom_path, kSmash)) {
+  if (cartridge == Cartridge::Smash) {
     // Only the original core passed the Smash frame comparison.
-    if (!spi || !*spi || std::getenv("LD_PRELOAD")) return false;
-    const fs::path library(spi);
+    if (std::getenv("LD_PRELOAD")) return false;
+    const fs::path library = spi && *spi ? fs::path(spi) : cores / kN64SpiLibrary;
     if (!library.is_absolute() || library.extension() != ".so" ||
         library.string().find_first_of(" :\t\r\n") != std::string::npos ||
         !NonemptyFile(library) || !std::ifstream(library)) return false;
-    launch.environment["LD_PRELOAD"] = spi;
+    launch.environment["LD_PRELOAD"] = library.string();
     launch.core_source = kSpiMode;
     return true;
   }
   if (spi && *spi) return false;
   const char* path = std::getenv("GAMEBIRD_N64_FAST_CORE");
-  const fs::path core = path && *path ? fs::path(path) :
-      fs::path(launch.effective_core).parent_path() / "mupen64plus_gbfast_libretro.so";
+  const fs::path core = path && *path ? fs::path(path) : cores / kN64FastCore;
   std::error_code ec;
   if (!core.is_absolute() || core.extension() != ".so" || !NonemptyFile(core) ||
       !std::ifstream(core) || fs::equivalent(core, launch.effective_core, ec)) return false;
@@ -243,12 +249,16 @@ bool PlaySession::Prepare(const std::string& db_path, const EffectiveLaunch& lau
   // A larger queue delays sound. Keep it opt-in and scoped to this session.
   if (const char* ms = std::getenv("GAMEBIRD_N64_FAST_AUDIO_MS");
       ms && std::string_view(ms) == "144" && launch.environment.contains("GAMEBIRD_N64_SHADER_KEYS") &&
-      MatchesUsCartridge(launch.info.rom_path, kExtremeG)) {
+      IdentifyCartridge(launch.info.rom_path) == Cartridge::ExtremeG) {
     config += "audio_latency = \"144\"\n";
   }
-  if (launch.environment.contains("GAMEBIRD_N64_SHADER_KEYS") || launch.core_source == kSpiMode) {
-    // The experimental build must never share cartridge saves with the original.
-    const auto sram = directory_ / "sram";
+  const auto& system = launch.info.system_id;
+  const bool cartridge = system == "gb" || system == "gbc" || system == "gba" ||
+                         system == "nes" || system == "genesis";
+  if (cartridge || launch.environment.contains("GAMEBIRD_N64_SHADER_KEYS") || launch.core_source == kSpiMode) {
+    // Battery saves survive core upgrades. Keep matching filenames on different
+    // systems separate, and keep the experimental N64 saves isolated as before.
+    const auto sram = cartridge ? DataDirectory(db_path) / "saves" / system : directory_ / "sram";
     fs::create_directories(sram, ec);
     if (ec) { error = ec.message(); return false; }
     location << "savefile_directory = " << std::quoted(sram.string()) << '\n'

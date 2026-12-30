@@ -72,13 +72,17 @@ class Service {
   explicit Service(Config config = DefaultConfig());
   const Config& GetConfig() const { return config_; }
   CatalogPage FetchCatalog(const CatalogQuery& query = {});
-  std::vector<Entry> FetchAllCatalog();
+  std::vector<Entry> FetchAllCatalog(bool require_online = false);
   std::vector<Entry> CachedCatalog() const;
   std::vector<Tag> FetchTags();
-  Manifest FetchManifest(const std::string& slug);
+  Manifest FetchManifest(const std::string& slug, bool require_online = false);
   fs::path CacheImage(const std::string& url);
   std::map<std::string, InstalledGame> LoadInstalled() const;
   std::vector<UpdateInfo> FindUpdates(const std::vector<Entry>& entries) const;
+  // System Update only replaces existing, versioned Nest packages. Legacy
+  // migrations remain an explicit choice in the store.
+  std::vector<UpdateInfo> CheckPackageUpdates();
+  void InstallUpdate(const UpdateInfo& offer, const ProgressCallback& progress = {});
   void Install(const Manifest& manifest, const ProgressCallback& progress = {});
   void Uninstall(const std::string& game_id);
   bool RefreshLaunchers();
