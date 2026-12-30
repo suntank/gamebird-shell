@@ -25,6 +25,7 @@ struct GameRecord {
   std::string sort_title;
   std::int64_t size_bytes = 0;
   std::int64_t mtime = 0;
+  std::string default_box_art_path{};
 };
 
 struct LibraryRootState {

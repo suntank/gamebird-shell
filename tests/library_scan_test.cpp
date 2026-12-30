@@ -62,6 +62,38 @@ int main() {
   {
     namespace fs = std::filesystem;
     TempTree tree;
+    const auto apps = tree.path / "apps";
+    const auto profiles = fs::path(__FILE__).parent_path().parent_path() / "config/systems.d";
+    fs::create_directories(apps);
+    gb::db::Database catalog;
+    Expect(catalog.Open((tree.path / "catalog.db").string()) && catalog.InitSchema(), "create factory library");
+    WriteText(apps / "nest-demo.gbgame", R"({"managed_by":"gamebird-nest","title":"Demo!"})");
+    const auto icon = apps / "nest-demo.png";
+    WriteText(icon, "local cover");
+    Expect(Scan(catalog, apps, profiles).present_games == 1, "only the launcher is playable");
+    std::vector<gb::db::GameSummary> games;
+    Expect(catalog.ListGamesBySystem("apps", false, games) && games.size() == 1, "factory game discovered");
+    if (games.empty()) return 1;
+    const auto id = games.front().id;
+    gb::db::GameDetails details;
+    Expect(catalog.GetGameDetails(id, details) && details.box_art_path == icon,
+           "first scan registers the launcher PNG without opening Nest or scraping");
+    catalog.UpsertGameBoxArt(id, "");
+    fs::remove(icon);
+    Scan(catalog, apps, profiles);
+    Expect(catalog.GetGameDetails(id, details) && details.box_art_path.empty(), "missing icon remains optional");
+    WriteText(icon, "restored");
+    Scan(catalog, apps, profiles);
+    Expect(catalog.GetGameDetails(id, details) && details.box_art_path == icon,
+           "rescan repairs an existing game without cover art");
+    catalog.UpsertGameBoxArt(id, "custom.png");
+    Scan(catalog, apps, profiles);
+    Expect(catalog.GetGameDetails(id, details) && details.box_art_path == "custom.png",
+           "launcher art leaves a custom cover intact");
+  }
+  {
+    namespace fs = std::filesystem;
+    TempTree tree;
     const auto roms = tree.path / "roms";
     const auto profiles = fs::path(__FILE__).parent_path().parent_path() / "config/systems.d";
     gb::db::Database catalog;

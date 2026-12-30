@@ -473,6 +473,28 @@ bool Database::UpsertGame(const GameRecord& game) {
     return false;
   }
 
+  // Seed a launcher cover on first scan or repair a pre-existing catalog.
+  // A rescan must leave any explicitly indexed artwork and thumbnails intact.
+  if (!game.default_box_art_path.empty()) {
+    static const std::string kArtSql =
+        "INSERT INTO assets(game_id,box_art_path,updated_at) "
+        "SELECT id,?2,?3 FROM games WHERE path=?1 "
+        "ON CONFLICT(game_id) DO UPDATE SET box_art_path=excluded.box_art_path,"
+        "updated_at=excluded.updated_at WHERE COALESCE(assets.box_art_path,'')='';";
+    Statement art(db_, kArtSql);
+    if (!art.Ok()) {
+      SetError("failed to prepare default game artwork");
+      return false;
+    }
+    sqlite3_bind_text(art.Get(), 1, game.path.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(art.Get(), 2, game.default_box_art_path.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(art.Get(), 3, NowUnixSeconds());
+    if (sqlite3_step(art.Get()) != SQLITE_DONE) {
+      SetError("failed to register default game artwork");
+      return false;
+    }
+  }
+
   return true;
 }
 

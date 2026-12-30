@@ -95,6 +95,13 @@ def catalog():
                           "Incomplete console catalog")
                     log("SYSTEMS", " ".join(sorted(ids)))
                     log("CATALOG", " ".join(sorted(EXPECTED)))
+                    covers = dict(db.execute("SELECT g.filename, a.box_art_path FROM games g "
+                                             "JOIN assets a ON g.id=a.game_id"))
+                    for slug in EXPECTED:
+                        path = covers.get(f"nest-{slug}.gbgame")
+                        check(path and (SHELL / path).samefile(SHELL / "apps" / f"nest-{slug}.png"),
+                              f"Missing or incorrect first-boot cover for {slug}")
+                    log("COVERS", len(covers), "launcher icons registered")
                     return
         time.sleep(1)
     raise RuntimeError("Live library did not register exactly three Nest launchers")
@@ -142,6 +149,29 @@ def pygame():
     version = run(*USER, "env", "PYGAME_HIDE_SUPPORT_PROMPT=1", "python3", "-I",
                   "-c", "import pygame; print(pygame.version.ver)")
     log("PYGAME", version)
+
+
+def game_assets():
+    games = SHELL / "data/nest/games"
+    demo = games / "plastic-platoon-demo"
+    portrait = (demo / "icon.png").read_bytes()
+    check(portrait == (SHELL / "apps/nest-plastic-platoon-demo.png").read_bytes()
+          and hashlib.sha256(portrait).hexdigest() ==
+          "be4e46209f98030c66f0198be4ca6827510d3dcc703d3ab691ce83e50ca6a0f4",
+          "Plastic Platoon soldier portrait missing or mismatched")
+    for directory, count in ((games / "hungry-hatchling/sound/music", 11),
+                             (demo / "baseq2/music", 7)):
+        tracks = list(directory.glob("*.ogg"))
+        check(len(tracks) == count, f"Incomplete music folder {directory}")
+        for path in tracks:
+            with path.open("rb") as stream:
+                header = stream.read(64)
+            # First Ogg packet follows the page header and its segment table.
+            offset = 27 + header[26]
+            check(header.startswith(b"OggS") and header[offset:offset + 7] == b"\x01vorbis"
+                  and struct.unpack_from("<BI", header, offset + 11) == (2, 48000),
+                  f"Expected stereo 48 kHz Vorbis in {path.name}")
+    log("ASSETS", "soldier portrait and 18 stereo music tracks")
 
 
 def framebuffer():
@@ -259,7 +289,8 @@ def service_switches():
 if __name__ == "__main__":
     check("gamebird.smoke=1" in Path("/proc/cmdline").read_text().split(), "Only run inside the smoke VM")
     failures = []
-    for probe in (storage, identity, framebuffer, catalog, cartridge_cores, listeners, menu_permissions, pygame, service_switches):
+    for probe in (storage, identity, framebuffer, catalog, game_assets, cartridge_cores,
+                  listeners, menu_permissions, pygame, service_switches):
         try:
             probe()
         except Exception as error:

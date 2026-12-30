@@ -455,11 +455,18 @@ bool RunIncrementalScan(Database& db, const ScanConfig& config, ScanStats& stats
 
           // An empty placeholder cannot be launched while a copy is starting.
           if (size > 0 || system_id == "apps") {
-            std::string title;
-            if (system_id == "apps" && ToLower(file_path.extension().string()) == ".gbgame")
-              title = NestLauncherTitle(file_path);
-            if (title.empty()) title = NormalizeTitle(file_path.stem().string());
             GameRecord game{};
+            std::string title;
+            if (system_id == "apps" && ToLower(file_path.extension().string()) == ".gbgame") {
+              title = NestLauncherTitle(file_path);
+              // Factory launchers are discovered before the user ever opens Nest.
+              auto icon = file_path;
+              icon.replace_extension(".png");
+              std::error_code icon_ec;
+              if (std::filesystem::is_regular_file(icon, icon_ec))
+                game.default_box_art_path = icon.string();
+            }
+            if (title.empty()) title = NormalizeTitle(file_path.stem().string());
             game.system_id = system_id;
             game.library_root = result.state.root_path;
             game.path = file_path.string();

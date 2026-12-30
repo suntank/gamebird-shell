@@ -51,5 +51,6 @@ int main(int argc, char** argv) {
   DrawWifi(s,t,WifiView::Overview,"GameBird Home","192.168.100.200",true,80,true,"US",{},0,"",0,""); save("10-wifi");
   DrawWifi(s,t,WifiView::Networks,"GameBird Home","",false,80,true,"US",{{"GameBird Home",80,true,true},{"A very long wireless network name",40,true,false}},1,"",0,""); save("11-networks");
   DrawWifi(s,t,WifiView::Password,"GameBird Home","",false,80,true,"US",{},8,"aBc!Def123",0,""); save("12-password");
-  DrawWifi(s,t,WifiView::Country,"","",false,0,true,"US",{},8,"GB",0,""); save("13-country");
+  DrawWifi(s,t,WifiView::Country,"","",false,0,true,"",{},WifiCountryIndex("US"),"",0,""); save("13-country");
+  DrawWifi(s,t,WifiView::CountryCode,"","",false,0,true,"US",{},1,"GB",0,""); save("13-country-code");
 }

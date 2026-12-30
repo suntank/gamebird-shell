@@ -30,7 +30,17 @@ enum class WifiView {
   Networks,
   Password,
   Country,
+  CountryCode,
 };
+
+struct WifiCountry {
+  std::string code;
+  std::string name;
+};
+
+inline constexpr int kWifiCountryRows = 7;
+const std::vector<WifiCountry>& WifiCountries();
+int WifiCountryIndex(std::string_view code);
 
 inline constexpr std::array<std::string_view, 3> kWifiKeyboardPages = {
     "abcdefghijklmnopqrstuvwxyz0123456789",

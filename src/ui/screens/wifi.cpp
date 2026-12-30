@@ -1,6 +1,8 @@
 #include "ui/screens/home.h"
 
 #include <algorithm>
+#include <fstream>
+#include <utility>
 
 #include "ui/widgets/text.h"
 #include "ui/widgets/chrome.h"
@@ -72,6 +74,40 @@ void DrawCountryKeyboard(render::Surface240& surface, const render::Theme& theme
 
 }  // namespace
 
+const std::vector<WifiCountry>& WifiCountries() {
+  // Use the same offline list as gamebird-identity. The screen font is ASCII.
+  static const auto countries = [] {
+    std::vector<WifiCountry> rows;
+    std::ifstream file("/usr/share/zoneinfo/iso3166.tab");
+    for (std::string line; std::getline(file, line);) {
+      if (line.size() < 4 || line[2] != '\t' || line[0] < 'A' || line[0] > 'Z' ||
+          line[1] < 'A' || line[1] > 'Z') continue;
+      WifiCountry row{line.substr(0, 2), line.substr(3)};
+      if (row.code == "AX") row.name = "Aland Islands";
+      if (row.code == "CI") row.name = "Cote d'Ivoire";
+      if (row.code == "CW") row.name = "Curacao";
+      if (row.code == "RE") row.name = "Reunion";
+      if (row.code == "GB") row.name = "United Kingdom";
+      if (row.code == "GS") row.name = "S. Georgia & S. Sandwich";
+      if (row.code == "HM") row.name = "Heard & McDonald Islands";
+      if (row.code == "IO") row.name = "British Indian Ocean Terr.";
+      rows.push_back(std::move(row));
+    }
+    std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
+      return a.name < b.name;
+    });
+    return rows;
+  }();
+  return countries;
+}
+
+int WifiCountryIndex(std::string_view code) {
+  const auto& countries = WifiCountries();
+  const auto match = std::find_if(countries.begin(), countries.end(),
+                                  [code](const auto& row) { return row.code == code; });
+  return match == countries.end() ? -1 : static_cast<int>(match - countries.begin());
+}
+
 void DrawWifi(render::Surface240& surface,
               const render::Theme& theme,
               const WifiView view,
@@ -107,7 +143,7 @@ void DrawWifi(render::Surface240& surface,
     const std::vector<std::string> rows = {
         "Browse nearby networks",
         connected ? "Disconnect from Wi-Fi" : "Disconnect (not connected)",
-        "Wireless region: " + (country.empty() ? std::string("SET COUNTRY") : country),
+        country.empty() ? "Set Wi-Fi country" : "Wi-Fi country: " + country,
     };
     widgets::DrawList(surface, 16, 110, 208, 84, 28, rows, selected, theme);
     if (!status.empty()) widgets::DrawContentText(surface, 16, 196, Fit(status, 34), theme.text_dim, 1);
@@ -169,10 +205,27 @@ void DrawWifi(render::Surface240& surface,
     return;
   }
 
-  Header(surface, theme, "WIRELESS REGION");
+  if (view == WifiView::Country) {
+    Header(surface, theme, "WI-FI COUNTRY");
+    static const auto labels = [] {
+      std::vector<std::string> rows;
+      for (const auto& country : WifiCountries()) rows.push_back(country.code + "  " + country.name);
+      return rows;
+    }();
+    widgets::DrawContentText(surface, 16, 38, "Left / Right to page", theme.text_dim);
+    const auto position = std::to_string(selected + 1) + "/" + std::to_string(labels.size());
+    widgets::DrawText(surface, 224 - widgets::MeasureTextWidth(position), 38, position, theme.accent);
+    widgets::DrawList(surface, 16, 52, 208, kWifiCountryRows * 22, 22, labels, selected, theme);
+    widgets::DrawMenuFooter(surface, theme, "A:SET X:TYPE-CODE B:BACK");
+    return;
+  }
+
+  Header(surface, theme, "COUNTRY CODE");
   widgets::DrawContentText(surface, 16, 42, "CURRENT: " + (country.empty() ? std::string("NOT SET") : country), theme.text_dim, 1);
   widgets::DrawContentText(surface, 16, 60, "NEW CODE: " + (password_or_country.empty() ? std::string("__") : password_or_country), theme.text, 1);
-  widgets::DrawContentText(surface, 16, 80, "Choose two country letters", theme.text_dim, 1);
+  const int index = WifiCountryIndex(password_or_country);
+  widgets::DrawContentText(surface, 16, 80, index < 0 ? "Enter a two-letter code" :
+                           WifiCountries()[index].name, theme.text_dim, 1);
   DrawCountryKeyboard(surface, theme, selected);
   if (!status.empty()) widgets::DrawContentText(surface, 16, 196, Fit(status, 34), theme.text_dim, 1);
   widgets::DrawMenuFooter(surface, theme, "A:TYPE Y:DEL X:SET B:BACK");

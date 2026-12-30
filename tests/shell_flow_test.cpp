@@ -226,6 +226,39 @@ fi
     PollWifi(wifi, screen);
     Expect(wifi.wifi_selected == 2 && wifi.status == "Choose your wireless region",
            "first setup highlights the country selector without forcing a network connection");
+    using namespace gb::ui::screens;
+    const auto& countries = WifiCountries();
+    const int us = WifiCountryIndex("US"), ca = WifiCountryIndex("CA");
+    Expect(us >= 0 && ca >= 0 && countries[us].name == "United States" &&
+               countries[ca].name == "Canada" && WifiCountryIndex("ZZ") == -1 &&
+               std::is_sorted(countries.begin(), countries.end(),
+                              [](const auto& a, const auto& b) { return a.name < b.name; }),
+           "Wi-Fi offers named countries in alphabetical order");
+    push(Button::A);
+    Expect(wifi.wifi_view == WifiView::Country && wifi.wifi_selected == us &&
+               wifi.wifi_country.empty() && wifi.pending_wifi_action == PendingWifiAction::None,
+           "unconfigured Wi-Fi suggests US without applying it");
+    push(Button::Left);
+    Expect(wifi.wifi_selected == us - kWifiCountryRows, "page left skips one screen");
+    push(Button::Right); push(Button::Down); push(Button::Up); push(Button::A);
+    Expect(wifi.wifi_country_entry == "US" && wifi.pending_wifi_action == PendingWifiAction::SetCountry,
+           "selecting the suggested country queues US");
+    wifi.pending_wifi_action = PendingWifiAction::None;
+    wifi.wifi_country = "CA";
+    push(Button::A);
+    Expect(wifi.wifi_selected == ca, "a configured country takes priority over US");
+    push(Button::Down); push(Button::X); push(Button::A); push(Button::B);
+    Expect(wifi.wifi_view == WifiView::Country && wifi.wifi_selected == ca + 1 &&
+               wifi.wifi_country_entry.empty(), "cancel manual entry returns to the same country");
+    push(Button::B);
+    Expect(wifi.wifi_selected == 2 && wifi.wifi_country == "CA" && wifi.wifi_view == WifiView::Overview,
+           "cancel preserves the existing country");
+    push(Button::A); push(Button::X); push(Button::Left); push(Button::A); push(Button::A); push(Button::X);
+    Expect(wifi.wifi_view == WifiView::CountryCode && wifi.wifi_country_entry == "ZZ" &&
+               wifi.pending_wifi_action == PendingWifiAction::None, "reject an unknown two-letter code");
+    push(Button::Y); push(Button::Right); push(Button::A); push(Button::X);
+    Expect(wifi.wifi_country_entry == "ZA" && wifi.pending_wifi_action == PendingWifiAction::SetCountry,
+           "manual entry can correct and submit a valid country code");
     wifi.wifi_selected = 0;
     wifi.pending_wifi_action = PendingWifiAction::None;
     wifi.wifi_view = gb::ui::screens::WifiView::Networks;

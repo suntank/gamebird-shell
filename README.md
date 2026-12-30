@@ -83,6 +83,11 @@ and Nest. Replays return to Settings unless you choose Nest.
 - Wi-Fi uses the same controls as **Tools → Wi-Fi**. Press **B** from its
   overview to return to setup. A connection already submitted to the system
   can finish in the background.
+- Open **Set Wi-Fi country** and choose the country where you are using the
+  handheld. The list starts on your current region or **US  United States**
+  on a fresh card. Up and Down move one row, Left and Right move a page,
+  and **A** saves the selection. For manual entry press **X**, type the
+  two letters with **A**, and press **X** to save. **B** backs out.
 - Select a region and city, or UTC. Left and Right jump a page. Use **X**
   to save a new device name and **Y** to delete a letter.
 - The Nest PIN hides mature titles in Nest. It does not restrict local ROMs,
@@ -395,6 +400,10 @@ Browse and launch flow:
 ## Local artwork
 
 GameBird Shell supports offline PNG box art without requiring a scraping account.
+The library scan automatically pairs a Nest launcher such as
+`apps/nest-drop-grid.gbgame` with `apps/nest-drop-grid.png` on first boot.
+This also fills missing covers on a rescan and preserves custom artwork.
+
 Place a cover in either of these locations, then choose **Tools → Refresh
 Artwork** (or run the command below):
 

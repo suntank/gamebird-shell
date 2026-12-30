@@ -45,6 +45,30 @@ The reference release accelerated the copy phase by running the same filtered rs
 
 Keep the boot tests on disposable overlays. They generate a card identity, fill out the data filesystem and exercise services. The second boot tests the SSH login and a Samba file round trip against loopback, using temporary credentials in the guest. On a slow machine set `GAMEBIRD_SMOKE_TIMEOUT=1050`. Repeat with a separate overlay to verify unique identities. Capture component checksums, versions, license review and the physical tests in the [release checklist](../../docs/kit-release.md).
 
+## RC4 factory games
+
+Start with the verified RC3 factory Nest tree and its `nest-files.sha256`.
+Use the publisher's local Game Bird ZIPs for Drop Grid and Hungry Hatchling
+and the full Plastic Platoon demo ZIP. The following command checks the
+four input digests and creates a fresh staging tree for `stage.py writable`.
+
+```sh
+python3 tools/kit/prepare-rc4-games.py "$rc3_tree" "$rc3_release/nest-files.sha256" "$work/nest" \
+    --drop-grid "$drop_grid_zip" --hatchling "$hatchling_zip" --platoon "$full_platoon_zip"
+```
+
+The two Python builds support the handheld's button-only D-pad. Hungry
+Hatchling uses audio-only Vorbis tracks. Plastic Platoon keeps the compact
+maps and textures with the full edition's soldier portrait and 48 kHz stereo
+tracks. Keep `image.sha256` as the kit's new `nest-files.sha256`. The Nest
+catalog still describes the published downloads. Reinstalling those releases
+can replace the factory fixes until the store packages are updated.
+
+Build both `gbshell` and `gblibd`. The startup scan now pairs launchers with
+their local covers. Check those links in the virtual boot log. On hardware,
+try the D-pad and action buttons in all three games and listen to the menu
+music in Hungry Hatchling and Plastic Platoon. Drop Grid uses sound effects.
+
 ## Cartridge core build
 
 Use the exact revisions in [the core record](../../docs/third-party/cartridge-cores.md).

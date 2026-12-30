@@ -378,6 +378,7 @@ struct WifiState {
   int wifi_selected = 0;
   int wifi_keyboard_page = 0;
   int wifi_network_index = 0;
+  int wifi_country_index = 0;
   std::vector<WifiNetwork> wifi_networks;
   WifiConnection wifi_connection;
   int wifi_connected_signal = 0;
@@ -3664,9 +3665,6 @@ void RefreshNestLibrary(gb::db::Database& db, LibraryState& lib, const Args& arg
         return fs::weakly_canonical(item.rom_path) == fs::weakly_canonical(installed.launcher_path);
       });
       if (game == games.end()) continue;
-      const auto icon = fs::path(installed.launcher_path).replace_extension(".png");
-      std::error_code ec;
-      if (fs::is_regular_file(icon, ec)) db.UpsertGameBoxArt(game->game_id, icon.string());
       const auto entry = std::find_if(lib.nest->Catalog().begin(), lib.nest->Catalog().end(),
           [&](const auto& item) { return item.slug == slug || item.id == slug; });
       if (entry != lib.nest->Catalog().end()) {
@@ -4333,6 +4331,9 @@ void HandleButton(gb::platform::Button button,
 
     case gb::ui::Screen::Wifi: {
       using WifiView = gb::ui::screens::WifiView;
+      using gb::ui::screens::WifiCountries;
+      using gb::ui::screens::WifiCountryIndex;
+      using gb::ui::screens::kWifiCountryRows;
       if (lib.wifi_view == WifiView::Overview) {
         if (button == gb::platform::Button::Up) {
           lib.wifi_selected = (lib.wifi_selected + 2) % 3;
@@ -4356,8 +4357,11 @@ void HandleButton(gb::platform::Button button,
               QueueWifiAction(lib, PendingWifiAction::Disconnect, "Disconnecting Wi-Fi...");
             }
           } else {
-            lib.wifi_view = WifiView::Country;
-            lib.wifi_selected = 0;
+            // Just highlight the suggestion. Only an explicit Set changes the radio.
+            const int current = WifiCountryIndex(lib.wifi_country);
+            lib.wifi_country_index = current >= 0 ? current : std::max(0, WifiCountryIndex("US"));
+            lib.wifi_view = WifiCountries().empty() ? WifiView::CountryCode : WifiView::Country;
+            lib.wifi_selected = lib.wifi_country_index;
             lib.wifi_country_entry.clear();
             lib.status.clear();
           }
@@ -4470,6 +4474,38 @@ void HandleButton(gb::platform::Button button,
         return;
       }
 
+      const auto set_country = [&] {
+        lib.wifi_view = WifiView::Overview;
+        lib.wifi_selected = 2;
+        QueueWifiAction(lib, PendingWifiAction::SetCountry, "Setting wireless region...");
+      };
+      if (lib.wifi_view == WifiView::Country) {
+        using gb::platform::Button;
+        const int count = static_cast<int>(WifiCountries().size());
+        if (button == Button::Up || button == Button::Down) {
+          lib.wifi_selected = (lib.wifi_selected + count + (button == Button::Up ? -1 : 1)) % count;
+        } else if (button == Button::Left || button == Button::Right) {
+          const int delta = button == Button::Left ? -kWifiCountryRows : kWifiCountryRows;
+          lib.wifi_selected = std::clamp(lib.wifi_selected + delta, 0, count - 1);
+        } else if (button == Button::A) {
+          lib.wifi_country_entry = WifiCountries()[lib.wifi_selected].code;
+          set_country();
+        } else if (button == Button::X) {
+          lib.wifi_country_index = lib.wifi_selected;
+          lib.wifi_country_entry.clear();
+          lib.wifi_view = WifiView::CountryCode;
+          lib.wifi_selected = 0;
+        } else if (button == Button::B) {
+          lib.wifi_view = WifiView::Overview;
+          lib.wifi_selected = 2;
+          lib.status.clear();
+        } else {
+          break;
+        }
+        ui.needs_redraw = true;
+        return;
+      }
+
       constexpr std::string_view kCountryLetters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
       constexpr int kCountryCount = 26;
       if (button == gb::platform::Button::Left) {
@@ -4483,20 +4519,24 @@ void HandleButton(gb::platform::Button button,
       } else if (button == gb::platform::Button::A) {
         if (lib.wifi_country_entry.size() < 2) {
           lib.wifi_country_entry += kCountryLetters[static_cast<std::size_t>(lib.wifi_selected)];
+          lib.status.clear();
         }
       } else if (button == gb::platform::Button::Y) {
         if (!lib.wifi_country_entry.empty()) lib.wifi_country_entry.pop_back();
+        lib.status.clear();
       } else if (button == gb::platform::Button::X) {
-        if (lib.wifi_country_entry.size() == 2) {
-          lib.wifi_view = WifiView::Overview;
-          lib.wifi_selected = 2;
-          QueueWifiAction(lib, PendingWifiAction::SetCountry, "Setting wireless region...");
-        } else {
+        if (lib.wifi_country_entry.size() != 2) {
           lib.status = "Choose a two-letter country";
+        } else if (!WifiCountries().empty() && WifiCountryIndex(lib.wifi_country_entry) < 0) {
+          lib.status = "Unknown country code";
+        } else {
+          set_country();
         }
       } else if (button == gb::platform::Button::B) {
-        lib.wifi_view = WifiView::Overview;
-        lib.wifi_selected = 2;
+        lib.wifi_country_entry.clear();
+        lib.status.clear();
+        lib.wifi_view = WifiCountries().empty() ? WifiView::Overview : WifiView::Country;
+        lib.wifi_selected = WifiCountries().empty() ? 2 : lib.wifi_country_index;
       } else {
         break;
       }
@@ -5161,7 +5201,7 @@ void DrawScreen(gb::render::Surface240& surface,
         });
       }
       const std::string keyboard_value =
-          lib.wifi_view == gb::ui::screens::WifiView::Country
+          lib.wifi_view == gb::ui::screens::WifiView::CountryCode
               ? lib.wifi_country_entry : lib.wifi_password;
       const std::string title_ssid =
           lib.wifi_view == gb::ui::screens::WifiView::Password
