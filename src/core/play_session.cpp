@@ -28,7 +28,8 @@ bool NonemptyFile(const fs::path& path) {
 using CartridgeCrc = std::array<unsigned char, 8>;
 constexpr CartridgeCrc kSmash{0x91, 0x6b, 0x8b, 0x5b, 0x78, 0x0b, 0x85, 0xa4};
 constexpr CartridgeCrc kExtremeG{0xfd, 0xa2, 0x45, 0xd2, 0xa7, 0x4a, 0x3d, 0x47};
-enum class Cartridge { Other, Smash, ExtremeG };
+constexpr CartridgeCrc kArmyMen{0x86, 0x2c, 0x06, 0x57, 0x8d, 0xfd, 0x89, 0x6d};
+enum class Cartridge { Other, Smash, ExtremeG, ArmyMen };
 Cartridge IdentifyCartridge(const std::string& path) {
   unsigned char header[64];
   std::ifstream input(path, std::ios::binary);
@@ -36,6 +37,7 @@ Cartridge IdentifyCartridge(const std::string& path) {
   constexpr unsigned char magic[] = {0x80, 0x37, 0x12, 0x40};
   if (!std::equal(std::begin(magic), std::end(magic), header) ||
       header[62] != 'E' || header[63] != 0) return Cartridge::Other;
+  if (std::equal(kArmyMen.begin(), kArmyMen.end(), header + 16)) return Cartridge::ArmyMen;
   if (std::equal(kSmash.begin(), kSmash.end(), header + 16)) return Cartridge::Smash;
   if (std::equal(kExtremeG.begin(), kExtremeG.end(), header + 16)) return Cartridge::ExtremeG;
   return Cartridge::Other;
@@ -112,7 +114,7 @@ bool SaveBrowseState(const std::string& db_path, const BrowseState& state,
 fs::path ContinueDirectory(const std::string& db_path, const EffectiveLaunch& launch) {
   // Stable across processes; changed ROMs/cores cannot silently load old states.
   std::string identity = Identity(launch.info.rom_path) + "\n" + Identity(launch.effective_core);
-  // Smash uses the installed core. Still keep its experimental saves separate.
+  // SPI uses the installed core. Keep its session independent from Standard.
   if (launch.core_source == kSpiMode) identity += "\nspi";
   std::uint64_t hash = 14695981039346656037ULL;
   for (unsigned char c : identity) { hash ^= c; hash *= 1099511628211ULL; }
@@ -156,7 +158,7 @@ bool SelectN64FastMode(const std::string& db_path, EffectiveLaunch& launch, bool
   if ((!launch.merged_override.core_path.empty() && !launch.n64_fast_requested) ||
       flag == launch.argv.end() ||
       std::next(flag) == launch.argv.end() || *std::next(flag) != launch.effective_core) return false;
-  // Default to measured profiles. A menu choice has the same behavior as --n64-fast.
+  // Only measured cartridges opt in automatically.
   requested = requested || launch.n64_fast_requested;
   const char* selected = std::getenv("GAMEBIRD_N64_FAST_ROM");
   if (!requested && selected && *selected && launch.info.rom_path != selected) return false;
@@ -164,10 +166,14 @@ bool SelectN64FastMode(const std::string& db_path, EffectiveLaunch& launch, bool
   if (cartridge == Cartridge::Other && !requested && !(selected && *selected)) return false;
   const auto cores = fs::path(launch.effective_core).parent_path();
   const char* spi = std::getenv("GAMEBIRD_N64_SPI");
-  if (cartridge == Cartridge::Smash) {
-    // Only the original core passed the Smash frame comparison.
+  const fs::path library = spi && *spi ? fs::path(spi) : cores / kN64SpiLibrary;
+  // The display optimization works without changing game rendering. Prefer it
+  // for unlisted cartridges only when the owner opted in via Launch Options.
+  // Preserve --n64-fast and GAMEBIRD_N64_FAST_ROM as core benchmark controls.
+  const bool try_spi = cartridge == Cartridge::Other && launch.n64_fast_requested &&
+                       NonemptyFile(library);
+  if (cartridge == Cartridge::Smash || cartridge == Cartridge::ArmyMen || try_spi) {
     if (std::getenv("LD_PRELOAD")) return false;
-    const fs::path library = spi && *spi ? fs::path(spi) : cores / kN64SpiLibrary;
     if (!library.is_absolute() || library.extension() != ".so" ||
         library.string().find_first_of(" :\t\r\n") != std::string::npos ||
         !NonemptyFile(library) || !std::ifstream(library)) return false;

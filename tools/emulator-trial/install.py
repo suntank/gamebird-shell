@@ -20,6 +20,8 @@ FINGERPRINTS = {
     "913668c19115dc9467fe28a79983610688718ae79b9b04daeec061365ef59ca1",
     "retroarch/config/cores/mupen64plus_gbfast_libretro.so":
         "a4b9130f320858b3ad05dfb96ba1ac5c6f16d716a2e4a6fb4bda68eb38fd8c1f",
+    "retroarch/config/cores/gamebird_n64_spi.so":
+        "7fd2ee376e4478aa5b390f658072764d5b71a9564bb1062fa79ed76151a7b0da",
 }
 
 

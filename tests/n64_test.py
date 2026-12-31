@@ -161,6 +161,23 @@ state.write_text("scratch")
         check("--resume", fast=True, use_spi=True)  # automatic SPI profile
         check(selected="a different ROM")
         check("--n64-fast", spi=root / "missing.so")
+        header[16:24] = bytes.fromhex("862c06578dfd896d")
+        rom.write_bytes(header)
+        check(fast=True, use_spi=True)
+        check("--resume", fast=True, use_spi=True)
+        check(spi=root / "missing.so")
+        override("game", core)
+        check()  # Standard remains available after the automatic display fix.
+        clear_overrides()
+        header[16:24] = bytes(8)
+        rom.write_bytes(header)
+        check()
+        override("system", fast)
+        check(fast=True, use_spi=True)
+        override("game", core)
+        check()
+        clear_overrides()
+        header[16:24] = bytes.fromhex("916b8b5b780b85a4")
         header[63] = 1
         rom.write_bytes(header)
         check()  # untested revision

@@ -1313,6 +1313,7 @@ esac
       Expect(LaunchCoreChoiceLabel(lib) == "N64 Fast Mode", "Fast Mode choice has a short label");
       press(Button::Down); press(Button::Down); press(Button::Down); press(Button::A);
       Expect(lib.launch_options_effective_core == "N64 Fast Mode" &&
+             lib.launch_options_effective_source == "SPI" &&
              lib.launch_options_effective_warning.empty(), "fast applies to an unlisted game");
       SavePreview(previews, "n64-game-fast", ui, lib);
       press(Button::Down); press(Button::A);
@@ -1336,6 +1337,7 @@ esac
       press(Button::Down); press(Button::A);
       Expect(lib.launch_options_effective_core == "N64 Fast Mode", "clear restores system Fast Mode");
       fs::remove(fast);
+      fs::remove(spi);
       Expect(RefreshEffectiveLaunch(db, lib) && lib.launch_options_effective_core == stock.filename() &&
              !lib.launch_options_effective_warning.empty(), "missing profile falls back to stock");
 

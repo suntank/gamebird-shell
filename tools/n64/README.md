@@ -15,10 +15,11 @@ directory. Each profile works independently.
 | Game | Required file | Optimization |
 | --- | --- | --- |
 | Extreme-G | `mupen64plus_gbfast_libretro.so` | GLideN64 GLES2 draw batching and shader prewarming |
+| Army Men – Sarge’s Heroes | `gamebird_n64_spi.so` | Original core, SPI panel updates limited to changed pixels |
 | Super Smash Bros. | `gamebird_n64_spi.so` | [SPI presenter](#smash-on-the-built-in-panel) with the original core |
 
 Automatic mode keeps the standard emulator for other games, archives and
-unrecognized revisions. Some audio underruns remain in both tested games.
+unrecognized revisions. Some audio underruns remain in the measurements.
 The standalone candidate is benchmark-only.
 
 ## Trying other games
@@ -32,12 +33,23 @@ selection. Clearing an override also discards its audio and resolution choices.
 Fast Mode uses separate saves. Selecting the previous mode restores access to
 its saves. If the selected profile is missing, the standard core runs.
 Game-specific choices take priority over the system. No other system gets
-the N64 option. With a recognized Smash cartridge the launcher keeps its
-original core and SPI presenter. Other titles can try the optimized core and
-per-game shader cache. Only the matching Extreme-G revision uses its special
-triangle batching. Speed, visuals and audio still need checking per game.
-Archives do not expose a raw cartridge header for the Smash safety check.
-Use the original supported raw format or choose Standard for that game.
+the N64 option. With a recognized Smash or Army Men cartridge the launcher
+keeps the original core and uses the SPI presenter. For unlisted games the
+menu option also tries this presenter if installed. This limits transfers
+on the built-in panel and leaves game rendering alone. The presenter falls
+back to normal page flips on an unsupported display. If the library is
+absent on a custom installation, unlisted titles can still use the alternate
+core and per-game shader cache. Only the matching Extreme-G revision uses
+its special triangle batching. Speed, visuals and audio still need checking
+per game. Archives do not expose a raw header for automatic selection.
+
+On a Zero 2 W with the built-in panel, Army Men US revision 0 (cartridge
+CRC pair `862c0657 8dfd896d`) improved from 49.7% to 96.7% emulated speed
+in high-cadence windows. These were separate physical runs using the Fast
+core and the original core with SPI, respectively. The latter completed
+1,353 successful atomic display commits with zero failures. The player
+confirmed the menu music and gameplay. The result does not establish the
+same gain for other titles.
 
 On the built-in pad, a direction assigned to the left stick no longer also
 presses the corresponding N64 D-pad button. Rear R maps to Z. For D-pad
@@ -65,7 +77,7 @@ buffer. This leaves the sample rate, resampling and sync settings alone.
 The extra 48 ms of queue capacity can delay sound and does not eliminate
 every race dropout. Omit the variable to keep the normal 96 ms setting.
 
-To return to normal play, explicitly choose `mupen64plus_libretro.so` in the
+To return to normal play, choose **Standard** in the
 game's or system's **Launch options** and save the override. Clear the core
 override to restore automatic selection. A load failure after exec returns to
 the menu without retrying. Use trusted, matching ARM builds. The file check
@@ -75,8 +87,8 @@ For development, `--n64-fast` requests Fast Mode for an individual launch.
 Setting `GAMEBIRD_N64_FAST_ROM` to one exact `games.path` in the shell and
 helper environment limits Fast Mode to that path. Both methods can request
 the patched core on untested cartridges. Set `GAMEBIRD_N64_FAST_CORE` to
-test a different release build or `GAMEBIRD_N64_SPI` to test only a custom
-Smash presenter. Unset the variables after testing.
+test a different release build or `GAMEBIRD_N64_SPI` to test a custom
+SPI presenter. Unset the variables after testing.
 
 The patched core starts with independent SRAM, manual slots, Continue and
 `combiner.keys` in the existing per-game/core Continue tree. Changing the core
