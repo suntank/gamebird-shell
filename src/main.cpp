@@ -2055,6 +2055,15 @@ bool IsInstalledCorePath(const std::string& path) {
   return p.extension() == ".so";
 }
 
+// The profile name is persisted as a sibling path. A partial installation
+// may support only the original core with the panel presenter.
+bool HasN64FastProfile(const std::string& profile) {
+  const std::filesystem::path path(profile);
+  if (path.filename() != gb::core::kN64FastCore || !path.is_absolute()) return false;
+  return IsInstalledCorePath(profile) ||
+         IsInstalledCorePath((path.parent_path() / gb::core::kN64SpiLibrary).string());
+}
+
 std::string DetectRetroArchCoreDir() {
   std::vector<std::filesystem::path> cfg_paths;
   if (const char* home = std::getenv("HOME"); home && *home != '\0') {
@@ -2321,7 +2330,7 @@ void FillLaunchCoreChoices(LibraryState& lib,
     AddCoreChoice(lib.launch_options_core_paths, template_core);
     if (lib.launch_options_system_id == "n64") {
       const auto profile = gb::core::N64FastProfilePath(template_core);
-      if (IsInstalledCorePath(profile)) AddCoreChoice(lib.launch_options_core_paths, profile);
+      if (HasN64FastProfile(profile)) AddCoreChoice(lib.launch_options_core_paths, profile);
     }
   }
   if (IsInstalledCorePath(lib.launch_options_default_core)) {
@@ -2400,7 +2409,7 @@ bool RefreshEffectiveLaunch(gb::db::Database& db, LibraryState& lib) {
   const bool fast = gb::core::SelectN64FastMode(db.Path(), launch);
   SetEffectiveLaunchDisplay(lib, launch);
   if (fast || (launch.n64_fast_requested && info.rom_path.empty() &&
-               IsInstalledCorePath(launch.merged_override.core_path))) {
+               HasN64FastProfile(launch.merged_override.core_path))) {
     lib.launch_options_effective_warning.clear();
     lib.launch_options_effective_core = "N64 Fast Mode";
     if (info.rom_path.empty()) {
@@ -5347,7 +5356,9 @@ void DrawScreen(gb::render::Surface240& surface,
           1);
       gb::ui::widgets::DrawText(
           surface, 16, 188,
-          lib.launch_options_system_id == "n64" && LaunchCoreChoiceLabel(lib) == "N64 Fast Mode"
+          lib.launch_options_system_id == "n64" &&
+                  (lib.launch_options_effective_core == "N64 Fast Mode" ||
+                   LaunchCoreChoiceLabel(lib) == "N64 Fast Mode")
               ? "Fast Mode uses separate saves"
               : "Config: " + Ellipsize(lib.launch_options_effective_config, 25),
           theme.text_dim, 1);

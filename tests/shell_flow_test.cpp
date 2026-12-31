@@ -1294,6 +1294,7 @@ esac
       Expect(lib.can_resume && OpenLaunchOptionsForGame(db, ui, lib) &&
              lib.launch_options_effective_core == "N64 Fast Mode" &&
              lib.launch_options_effective_warning.empty(), "Fast Mode displayed and resumable by default");
+      SavePreview(previews, "n64-auto-fast", ui, lib);
       const auto& choices = lib.launch_options_core_paths;
       Expect(choices.size() >= 3 && choices[1] == stock && choices[2] == fast &&
              std::find(choices.begin(), choices.end(), spi.string()) == choices.end() &&
@@ -1337,6 +1338,13 @@ esac
       press(Button::Down); press(Button::A);
       Expect(lib.launch_options_effective_core == "N64 Fast Mode", "clear restores system Fast Mode");
       fs::remove(fast);
+      Expect(OpenLaunchOptionsForSystem(db, ui, lib) &&
+             LaunchCoreChoiceLabel(lib) == "N64 Fast Mode" &&
+             lib.launch_options_effective_core == "N64 Fast Mode",
+             "SPI-only install shows the saved system profile");
+      OpenGameMenu(db, ui, lib, args, id);
+      Expect(OpenLaunchOptionsForGame(db, ui, lib) && lib.launch_options_effective_source == "SPI",
+             "SPI-only install resolves the inherited game profile");
       fs::remove(spi);
       Expect(RefreshEffectiveLaunch(db, lib) && lib.launch_options_effective_core == stock.filename() &&
              !lib.launch_options_effective_warning.empty(), "missing profile falls back to stock");
