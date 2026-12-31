@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the RC5 client overlay from the original handheld source and SDK.
+# Build the Game Bird client overlay from the original handheld source and SDK.
 set -euo pipefail
 export LC_ALL=C
 if [[ $# != 4 ]]; then
@@ -32,6 +32,7 @@ git -C "$repo" archive "$commit" src Makefile packaging/gamebird tests/input tes
 cd source
 cmp packaging/gamebird/gamebird.cfg "$game/baseq2/gamebird.cfg"
 patch --batch -F0 -p1 < "$tools/physical-buttons.patch"
+patch --batch -F0 -p1 < "$tools/tv-controllers.patch"
 cmp <(grep '^bind ' packaging/gamebird/gamebird.cfg) <(grep '^bind ' "$game/baseq2/gamebird.cfg")
 
 "$tools/build-arm.sh"
@@ -39,6 +40,7 @@ deps() { arm-linux-gnueabihf-readelf -d "$1" | grep NEEDED | sort; }
 diff -u <(deps "$game/quake2") <(deps ../quake2)
 sh tests/input/run_gamebird_tests.sh
 sh tests/input/run_event_tests.sh
+sh tests/input/run_sdl2_snes_tests.sh
 sh tests/screen_image/run_gamebird_hud_tests.sh
 arm-linux-gnueabihf-gcc -std=c11 -D_DEFAULT_SOURCE -DYQ2ARCH='"test"' -DYQ2OSTYPE='"test"' \
     -O1 -UNDEBUG -ffunction-sections -fdata-sections -I. -static "$tools/test-labels.c" \
@@ -46,15 +48,15 @@ arm-linux-gnueabihf-gcc -std=c11 -D_DEFAULT_SOURCE -DYQ2ARCH='"test"' -DYQ2OSTYP
     -Wl,--gc-sections -lm -o ../test-labels
 "${QEMU_ARM:-qemu-arm}" ../test-labels packaging/gamebird/gamebird.cfg
 mkdir -p ../payload/baseq2
-install -m 755 ../quake2 ../payload/quake2
+install -m 755 ../quake2 packaging/gamebird/launch.sh ../payload/
 install -m 644 packaging/gamebird/gamebird.cfg ../payload/baseq2/
 sed -e 's/A \/ B                 Fire \/ jump/A (East) \/ B (South)  Fire \/ jump/' \
     -e 's/North face button     Aim/North (X)             Aim/' \
     -e 's/East face button      Use/West (Y)              Use/' \
     -e '/^See packaging\/gamebird\/README.md/i\
-For Game Bird RC5, apply physical-buttons.patch with patch -p1 before\
-building. The release includes this patch and the build instructions in\
+Apply physical-buttons.patch and then tv-controllers.patch with patch -p1 before\
+building. The release includes both patches and the build instructions in\
 tools/kit/platoon in the Game Bird shell source.\
 ' "$game/README.txt" > ../payload/README.txt
 cd ../payload
-sha256sum README.txt baseq2/gamebird.cfg quake2 | tee ../payload.sha256
+sha256sum README.txt baseq2/gamebird.cfg launch.sh quake2 | tee ../payload.sha256

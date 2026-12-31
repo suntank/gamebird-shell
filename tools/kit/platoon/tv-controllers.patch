@@ -1,0 +1,550 @@
+--- a/packaging/gamebird/launch.sh
++++ b/packaging/gamebird/launch.sh
+@@ -19,0 +20,11 @@ export SDL_VIDEODRIVER=${SDL_VIDEODRIVER
++# Use a real TV timing. Asking KMS for the handheld's 240x240 mode on
++# HDMI provokes a failed modeset before the driver falls back to VGA.
++width=240
++height=240
++if [ -e /run/gamebird-tv-mode ]; then
++    export GAMEBIRD_TV_MODE=1
++    export AUDIODEV=hdmi:CARD=vc4hdmi,DEV=0
++    width=640
++    height=480
++fi
++
+@@ -60 +71 @@ exec "$game_dir/quake2" -datadir "$game_
+-    +set s_initsound 1 +set s_openal 0 +set s_sdldriver alsa \
++    +set s_initsound 1 +set s_openal 0 +set s_sdldriver alsa +set s_khz 48 \
+@@ -63 +74 @@ exec "$game_dir/quake2" -datadir "$game_
+-    +set r_customwidth 240 +set r_customheight 240 \
++    +set r_customwidth "$width" +set r_customheight "$height" \
+--- a/src/client/cl_keyboard.c
++++ b/src/client/cl_keyboard.c
+@@ -905 +905 @@ Key_KeynumToString(int keynum)
+-/* Use the SDL device, never the HUD size, to identify the built-in pad.
++/* Use the SDL mapping, never the HUD size, to identify the physical layout.
+@@ -917 +917,2 @@ Key_IsGameBirdPad(int pad)
+-	return !strcmp(IN_GetDetectedGamepadName(pad), "GameBird Controls");
++	const char *name = IN_GetDetectedGamepadName(pad);
++	return !strcmp(name, "GameBird Controls") || !strcmp(name, GAMEBIRD_SNES_PAD_NAME);
+--- a/src/client/cl_screen.c
++++ b/src/client/cl_screen.c
+@@ -5238,0 +5239,18 @@ SCR_GameBirdStatIcon(const player_state_
++/* TVs can crop the outer edges of a 480p image. Reserve five percent
++ * of the full display on each exposed edge, never at a split divider. */
++ss_viewport_t
++SCR_GameBirdHUDViewport(ss_viewport_t view)
++{
++	const char *tv = getenv("GAMEBIRD_TV_MODE");
++	if (!tv || strcmp(tv, "1") || viddef.width < 320)
++		return view;
++
++	const int dx = (viddef.width + 19) / 20;
++	const int dy = (viddef.height + 19) / 20;
++	if (view.x + view.w == viddef.width) view.w -= dx;
++	if (view.y + view.h == viddef.height) view.h -= dy;
++	if (!view.x) { view.x += dx; view.w -= dx; }
++	if (!view.y) { view.y += dy; view.h -= dy; }
++	return view;
++}
++
+@@ -5241 +5259 @@ SCR_DrawGameBirdStat(const player_state_
+-	const char *fallback, int color, int flash, float scale, int margin)
++	const char *fallback, int color, int flash, float scale, int bottom, const ss_viewport_t *hud)
+@@ -5254,2 +5272,2 @@ SCR_DrawGameBirdStat(const player_state_
+-	x = (2 * column + 1) * viddef.width / 6 - group_w / 2;
+-	y = viddef.height - margin - group_h;
++	x = hud->x + (2 * column + 1) * hud->w / 6 - group_w / 2;
++	y = bottom - group_h;
+@@ -5272 +5290 @@ static void
+-SCR_DrawGameBirdStats(void)
++SCR_DrawGameBirdStats(const ss_viewport_t *hud)
+@@ -5277 +5295,2 @@ SCR_DrawGameBirdStats(void)
+-	int margin = 4;
++	const int left = hud->x + 4, right = hud->x + hud->w - 4;
++	const int top = hud->y + 4, bottom = hud->y + hud->h - 4;
+@@ -5292 +5311 @@ SCR_DrawGameBirdStats(void)
+-		SCR_DrawHUDStat(margin, viddef.height - margin - (int)(HUD_STAT_ICON_SIZE * scale), 0,
++		SCR_DrawHUDStat(left, bottom - (int)(HUD_STAT_ICON_SIZE * scale), 0,
+@@ -5298 +5317 @@ SCR_DrawGameBirdStats(void)
+-			health_color, 1, scale, margin);
++			health_color, 1, scale, bottom, hud);
+@@ -5300 +5319 @@ SCR_DrawGameBirdStats(void)
+-			0, 2, scale, margin);
++			0, 2, scale, bottom, hud);
+@@ -5305 +5324 @@ SCR_DrawGameBirdStats(void)
+-			ammo_color, 4, scale, margin);
++			ammo_color, 4, scale, bottom, hud);
+@@ -5307,2 +5326,2 @@ SCR_DrawGameBirdStats(void)
+-	SCR_DrawGrenadeHUD(ps, viddef.width - margin, margin, scale);
+-	SCR_DrawSpruesHUD(ps, viddef.width - margin, margin + (int)(SCR_HUD_STAT_ROW_STEP * scale),
++	SCR_DrawGrenadeHUD(ps, right, top, scale);
++	SCR_DrawSpruesHUD(ps, right, top + (int)(SCR_HUD_STAT_ROW_STEP * scale),
+@@ -5315,2 +5334,2 @@ SCR_DrawGameBirdStats(void)
+-		int timer_y = margin + (int)(SCR_HUD_STAT_ROW_STEP * scale);
+-		SCR_DrawFieldScaled(margin, timer_y, 0, 2, ps->stats[STAT_TIMER], scale);
++		int timer_y = top + (int)(SCR_HUD_STAT_ROW_STEP * scale);
++		SCR_DrawFieldScaled(left, timer_y, 0, 2, ps->stats[STAT_TIMER], scale);
+@@ -5319 +5338 @@ SCR_DrawGameBirdStats(void)
+-			Draw_PicScaled(margin + (int)(36 * scale), timer_y, icon, scale);
++			Draw_PicScaled(left + (int)(36 * scale), timer_y, icon, scale);
+@@ -5325 +5344 @@ SCR_DrawGameBirdStats(void)
+-		int columns = (viddef.width - 2 * margin) / (8 * scale);
++		int columns = (hud->w - 8) / (8 * scale);
+@@ -5337 +5356 @@ SCR_DrawGameBirdStats(void)
+-			viddef.height - margin - (int)(52 * scale), text, scale);
++			bottom - (int)(52 * scale), text, scale);
+@@ -5346 +5365 @@ SCR_DrawGameBirdStats(void)
+-				viddef.height - margin - (int)((icon_h + 38) * scale), icon, scale);
++				bottom - (int)((icon_h + 38) * scale), icon, scale);
+@@ -5352 +5371 @@ SCR_DrawGameBirdStats(void)
+-		Draw_PicScaled(margin, margin, icon, scale);
++		Draw_PicScaled(left, top, icon, scale);
+@@ -5367 +5386 @@ SCR_DrawGameBirdStats(void)
+-		else DrawStringScaled(margin, viddef.height - margin - (int)(68 * scale), line, scale);
++		else DrawStringScaled(left, bottom - (int)(68 * scale), line, scale);
+@@ -5378,0 +5398,2 @@ SCR_DrawStats(void)
++	const ss_viewport_t hud = SCR_GameBirdHUDViewport((ss_viewport_t){
++		.w = viddef.width, .h = viddef.height});
+@@ -5395,4 +5416,4 @@ SCR_DrawStats(void)
+-			badge_x = 4 + row;
+-			badge_y = 4;
+-			team_y = 4 + row;
+-			objective_y = 4 + 2 * row;
++			badge_x = hud.x + 4 + row;
++			badge_y = hud.y + 4;
++			team_y = badge_y + row;
++			objective_y = badge_y + 2 * row;
+@@ -5419,2 +5440,2 @@ SCR_DrawStats(void)
+-				SCR_DrawTeamScores(ps, 0, team_y, viddef.width, scale);
+-				SCR_DrawObjective(ps, 0, objective_y, viddef.width, badges);
++				SCR_DrawTeamScores(ps, hud.x, team_y, hud.w, scale);
++				SCR_DrawObjective(ps, hud.x, objective_y, hud.w, badges);
+@@ -5428,2 +5449,2 @@ SCR_DrawStats(void)
+-				SCR_DrawStrip(arrival, 0, objective_y + (ps->stats[STAT_MATCH_MODE] ? strip : 0),
+-					viddef.width, badges);
++				SCR_DrawStrip(arrival, hud.x, objective_y + (ps->stats[STAT_MATCH_MODE] ? strip : 0),
++					hud.w, badges);
+@@ -5437 +5458 @@ SCR_DrawStats(void)
+-				SCR_DrawSpruesHUD(ps, viddef.width - inset, inset, badges,
++				SCR_DrawSpruesHUD(ps, hud.x + hud.w - inset, hud.y + inset, badges,
+@@ -5449 +5470 @@ SCR_DrawStats(void)
+-		SCR_DrawGameBirdStats();
++		SCR_DrawGameBirdStats(&hud);
+--- a/src/client/cl_splitscreen.c
++++ b/src/client/cl_splitscreen.c
+@@ -3859,0 +3860,4 @@ SS_DrawViewportHUD(int slot_index)
++	/* Only edge-anchored HUD elements use the safe area. Leave the
++	 * view, crosshair, sight overlays and world projections untouched. */
++	const ss_viewport_t hud = SCR_GameBirdHUDViewport(*viewport);
++	viewport = &hud;
+@@ -3948,0 +3953 @@ SS_DrawViewportHUD(int slot_index)
++	viewport = &ss_state.viewports[slot_index];
+--- a/src/client/cl_splitscreen.h
++++ b/src/client/cl_splitscreen.h
+@@ -96,0 +97,2 @@ typedef struct
++ss_viewport_t SCR_GameBirdHUDViewport(ss_viewport_t view);
++
+--- a/src/client/header/keyboard.h
++++ b/src/client/header/keyboard.h
+@@ -296,0 +297,3 @@ qboolean Key_UsingGamepad(void);
++/* Unique to the engine's 081f:e401 mapping. User SDL profiles keep their
++ * own device name and labels. */
++#define GAMEBIRD_SNES_PAD_NAME "Game Bird SNES 081f e401"
+--- a/src/client/input/sdl2.c
++++ b/src/client/input/sdl2.c
+@@ -901,0 +902,25 @@ qboolean IN_NumpadIsOn()
++static const int menu_stick_keys[] = {K_LEFTARROW, K_RIGHTARROW, K_UPARROW, K_DOWNARROW};
++
++/* A stick tilt is one menu press, even when the controller streams samples
++ * every frame. Use a lower threshold to release so jitter near the initial
++ * threshold cannot re-arm the direction. Keep the latch per controller. */
++static void
++IN_MenuStickAxis(int pad, int axis, int value)
++{
++	int first;
++	if (axis == SDL_CONTROLLER_AXIS_LEFTX)
++		first = 0;
++	else if (axis == SDL_CONTROLLER_AXIS_LEFTY)
++		first = 2;
++	else
++		return;
++
++	for (int direction = first; direction < first + 2; ++direction)
++	{
++		qboolean *held = &left_stick[pad][direction];
++		int distance = direction == first ? -value : value;
++		IN_VirtualKeyEvent(menu_stick_keys[direction], held,
++			distance > (*held ? 10240 : 16896), pad);
++	}
++}
++
+@@ -907 +931,0 @@ IN_UpdateGamepadAxes(void)
+-	static const int menu_keys[] = {K_LEFTARROW, K_RIGHTARROW, K_UPARROW, K_DOWNARROW};
+@@ -911 +935 @@ IN_UpdateGamepadAxes(void)
+-	if (cls.key_dest != key_game || cl_paused->value)
++	if (cls.key_dest == key_menu)
+@@ -913,7 +936,0 @@ IN_UpdateGamepadAxes(void)
+-		for (i = 0; i < SS_MAX_LOCAL_PLAYERS; ++i)
+-		{
+-			for (int direction = 0; direction < ARRLEN(menu_keys); ++direction)
+-			{
+-				IN_VirtualKeyEvent(menu_keys[direction], &left_stick[i][direction], false, i);
+-			}
+-		}
+@@ -930,2 +947,2 @@ IN_UpdateGamepadAxes(void)
+-		/* Release menu stick events once this controller returns to gameplay. */
+-		for (int direction = 0; direction < ARRLEN(menu_keys); ++direction)
++		/* Release menu stick events only when this controller leaves its menu. */
++		for (int direction = 0; direction < ARRLEN(menu_stick_keys); ++direction)
+@@ -933 +950,5 @@ IN_UpdateGamepadAxes(void)
+-			IN_VirtualKeyEvent(menu_keys[direction], &left_stick[i][direction], false, i);
++			IN_VirtualKeyEvent(menu_stick_keys[direction], &left_stick[i][direction], false, i);
++		}
++		if (cls.key_dest != key_game || cl_paused->value)
++		{
++			continue;
+@@ -1309,16 +1330 @@ IN_Update(void)
+-					switch (event.caxis.axis)
+-					{
+-						case SDL_CONTROLLER_AXIS_LEFTX:
+-							IN_VirtualKeyEvent(K_LEFTARROW, &left_stick[gamepad_index][0],
+-								axis_value < -16896, gamepad_index);
+-							IN_VirtualKeyEvent(K_RIGHTARROW, &left_stick[gamepad_index][1],
+-								axis_value > 16896, gamepad_index);
+-							break;
+-
+-						case SDL_CONTROLLER_AXIS_LEFTY:
+-							IN_VirtualKeyEvent(K_UPARROW, &left_stick[gamepad_index][2],
+-								axis_value < -16896, gamepad_index);
+-							IN_VirtualKeyEvent(K_DOWNARROW, &left_stick[gamepad_index][3],
+-								axis_value > 16896, gamepad_index);
+-							break;
+-					}
++					IN_MenuStickAxis(gamepad_index, event.caxis.axis, axis_value);
+@@ -2401,0 +2408,34 @@ IN_InitGyro(void)
++/* The 081f:e401 pad has no entry in the Game Bird SDL2 database. SDL sees
++ * a joystick with X/Y direction switches and two unused buttons. Use the
++ * actual GUID so revisions and identical pads work without guessing a CRC.
++ * Keep the same logical keys as gamebird.cfg, including A for confirm/fire,
++ * X for aim and Y for modifier. Existing SDL mappings take precedence. */
++static SDL_bool
++IN_IsMappedController(int index, SDL_Joystick *joystick)
++{
++	if (SDL_IsGameController(index))
++	{
++		return SDL_TRUE;
++	}
++#if SDL_VERSION_ATLEAST(2, 0, 6)
++	if (SDL_JoystickGetVendor(joystick) == 0x081f &&
++		SDL_JoystickGetProduct(joystick) == 0xe401 &&
++		SDL_JoystickNumAxes(joystick) == 2 &&
++		SDL_JoystickNumHats(joystick) == 0 &&
++		SDL_JoystickNumButtons(joystick) == 10)
++	{
++		char guid[33], mapping[256];
++		SDL_JoystickGetGUIDString(SDL_JoystickGetGUID(joystick), guid, sizeof(guid));
++		snprintf(mapping, sizeof(mapping), "%s," GAMEBIRD_SNES_PAD_NAME ","
++			"a:b1,b:b2,x:b0,y:b3,leftshoulder:b4,rightshoulder:b5,"
++			"back:b8,start:b9,dpup:-a1,dpdown:+a1,dpleft:-a0,dpright:+a0,", guid);
++		if (SDL_GameControllerAddMapping(mapping) >= 0)
++		{
++			return SDL_IsGameController(index);
++		}
++		Com_Printf("SDL adapter mapping failed: %s.\n", SDL_GetError());
++	}
++#endif
++	return SDL_FALSE;
++}
++
+@@ -2562 +2602 @@ IN_Controller_Init(qboolean notify_user)
+-		is_controller = SDL_IsGameController(i);
++		is_controller = IN_IsMappedController(i, joystick);
+--- /dev/null
++++ b/tests/input/menu_stick_test.c
+@@ -0,0 +1,73 @@
++/* Exercise the SDL2 event latch and frame transition without a window or pad. */
++#include <assert.h>
++#include "../../src/client/input/sdl2.c"
++
++client_static_t cls;
++static cvar_t paused;
++cvar_t *cl_paused = &paused;
++static int event_pad, presses[2][K_LAST], releases[2][K_LAST];
++static int split_menu;
++static int devices[2];
++
++void Key_SetEventGamepadIndex(int index) { event_pad = index; }
++void Key_Event(int key, qboolean down, qboolean special)
++{
++	assert(event_pad >= 0 && event_pad < 2 && special);
++	if (down)
++		presses[event_pad][key]++;
++	else
++		releases[event_pad][key]++;
++}
++qboolean SS_IsMenuInputActiveForDevice(int device) { return device == split_menu; }
++qboolean SS_IsSessionActive(void) { return false; }
++ss_local_player_t *SS_GetSlot(int slot) { return NULL; }
++qboolean SS_ShouldCaptureGameplayDevice(int device) { return false; }
++void SS_SetDeviceAxis(int device, ss_axis_t axis, int value) { assert(0); }
++Sint16 SDL_GameControllerGetAxis(SDL_GameController *pad, SDL_GameControllerAxis axis)
++{
++	return axis == SDL_CONTROLLER_AXIS_LEFTY ? -27123 : 0;
++}
++
++int main(void)
++{
++	registered_controllers[0] = controller = (SDL_GameController *)&devices[0];
++	registered_controllers[1] = (SDL_GameController *)&devices[1];
++	cls.key_dest = key_menu;
++	paused.value = 1;
++	for (int i = 0; i < 120; ++i)
++	{
++		/* A full tilt followed by noisy values on both sides of 16896. */
++		int value = i == 0 ? 32767 : (i % 2 ? 16000 : 17500);
++		IN_MenuStickAxis(0, SDL_CONTROLLER_AXIS_LEFTY, value);
++		IN_MenuStickAxis(1, SDL_CONTROLLER_AXIS_LEFTY, value);
++		IN_UpdateGamepadAxes();
++	}
++	for (int pad = 0; pad < 2; ++pad)
++	{
++		assert(presses[pad][K_DOWNARROW] == 1);
++		assert(releases[pad][K_DOWNARROW] == 0);
++	}
++	IN_MenuStickAxis(0, SDL_CONTROLLER_AXIS_LEFTY, 0);
++	IN_MenuStickAxis(0, SDL_CONTROLLER_AXIS_LEFTY, 26000);
++	IN_MenuStickAxis(0, SDL_CONTROLLER_AXIS_LEFTY, -32768);
++	assert(presses[0][K_DOWNARROW] == 2 && releases[0][K_DOWNARROW] == 2);
++	assert(presses[0][K_UPARROW] == 1 && releases[1][K_DOWNARROW] == 0);
++	IN_MenuStickAxis(0, SDL_CONTROLLER_AXIS_RIGHTX, 30000);
++	assert(presses[0][K_RIGHTARROW] == 0);
++	IN_MenuStickAxis(0, SDL_CONTROLLER_AXIS_LEFTX, 30000);
++	assert(presses[0][K_RIGHTARROW] == 1);
++
++	/* Player one returns to gameplay while player two still has a menu. */
++	cls.key_dest = key_game;
++	paused.value = 0;
++	split_menu = 3;
++	IN_UpdateGamepadAxes();
++	assert(joystick_left_y == -27123);
++	assert(releases[0][K_UPARROW] == 1 && releases[0][K_RIGHTARROW] == 1);
++	assert(releases[1][K_DOWNARROW] == 0);
++	split_menu = 0;
++	IN_UpdateGamepadAxes();
++	assert(releases[1][K_DOWNARROW] == 1);
++	puts("SDL2 menu stick transitions passed");
++	return 0;
++}
+--- a/tests/input/run_event_tests.sh
++++ b/tests/input/run_event_tests.sh
+@@ -11,0 +12,9 @@ ${CC:-cc} -std=c11 -D_DEFAULT_SOURCE -DY
++if printf '#include <SDL2/SDL.h>\n' | ${CC:-cc} ${TEST_CFLAGS:-} -E - >/dev/null 2>&1; then
++    ${CC:-cc} -std=c11 -D_DEFAULT_SOURCE -DYQ2ARCH='"test"' -DYQ2OSTYPE='"test"' \
++        -O2 -g -UNDEBUG -ffunction-sections -fdata-sections ${TEST_CFLAGS:-} \
++        tests/input/menu_stick_test.c -Wl,--gc-sections -lm -o "$test_build/menu_stick_test"
++    "$test_build/menu_stick_test"
++else
++    echo 'SDL2 headers unavailable, skipping SDL2 menu stick tests'
++fi
++
+--- /dev/null
++++ b/tests/input/run_sdl2_snes_tests.sh
+@@ -0,0 +1,14 @@
++#!/bin/sh
++set -eu
++cd "$(dirname "$0")/../.."
++test_build=$(mktemp -d)
++trap 'rm -rf "$test_build"' EXIT HUP INT TERM
++${CC:-cc} -std=c11 -D_DEFAULT_SOURCE -DYQ2ARCH='"test"' -DYQ2OSTYPE='"test"' \
++    -O2 -g -UNDEBUG -ffunction-sections -fdata-sections ${TEST_CFLAGS:-} \
++    tests/input/sdl2_snes_test.c src/client/cl_keyboard.c src/common/shared/shared.c src/client/input/gyro.c \
++    -Wl,--gc-sections ${TEST_LDFLAGS:-} -lSDL2 -lm -o "$test_build/gamepads"
++if [ -n "${TEST_RUNNER:-}" ]; then
++    "$TEST_RUNNER" "$test_build/gamepads"
++else
++    "$test_build/gamepads"
++fi
+--- /dev/null
++++ b/tests/input/sdl2_snes_test.c
+@@ -0,0 +1,137 @@
++/* Exercise real SDL2 controller discovery and button events on four virtual
++ * devices, without opening physical input devices attached to the test host. */
++#include <SDL2/SDL.h>
++#include <assert.h>
++static int pads[4];
++#define SDL_NumJoysticks() 4
++#define SDL_JoystickOpen(i) SDL_JoystickOpen(pads[i])
++#define SDL_IsGameController(i) SDL_IsGameController(pads[i])
++#define SDL_GameControllerOpen(i) SDL_GameControllerOpen(pads[i])
++#include "../../src/client/input/sdl2.c"
++#undef SDL_NumJoysticks
++#undef SDL_JoystickOpen
++#undef SDL_IsGameController
++#undef SDL_GameControllerOpen
++
++void Com_Printf(const char *fmt, ...) {}
++const char *FS_GetNextRawPath(const char *last) { return NULL; }
++client_static_t cls;
++cvar_t *Cvar_Get(const char *name, const char *value, int flags)
++{
++	static cvar_t enabled = {.value = 1};
++	static cvar_t disabled;
++	return strcmp(name, "in_initjoy") ? &disabled : &enabled;
++}
++
++static void
++set_defaults(void)
++{
++	static cvar_t setting;
++	joy_labels = joy_confirm = joy_trigger = &setting;
++	gyro_mode = gyro_space = gyro_local_roll = gyro_yawsensitivity = &setting;
++	gyro_pitchsensitivity = gyro_tightening = gyro_smoothing = &setting;
++	gyro_smoothing_window = gyro_acceleration = gyro_accel_multiplier = &setting;
++	gyro_accel_lower_thresh = gyro_accel_upper_thresh = &setting;
++	gyro_calibration_a = gyro_calibration_x = gyro_calibration_y = gyro_calibration_z = &setting;
++}
++
++static void
++check_event(int slot, int button, int pressed)
++{
++	SDL_Event event;
++	int matched = 0;
++	while (SDL_PollEvent(&event))
++	{
++		if (event.type == SDL_CONTROLLERBUTTONDOWN || event.type == SDL_CONTROLLERBUTTONUP)
++		{
++			assert(IN_FindGamepadIndexByInstanceId(event.cbutton.which) == slot);
++			/* SDL2 can release the opposite half-axis at neutral. */
++			if (event.cbutton.state == SDL_RELEASED &&
++				(pressed || event.cbutton.button != button)) continue;
++			assert(event.cbutton.button == button && event.cbutton.state == pressed);
++			matched++;
++		}
++	}
++	assert(matched == 1);
++}
++
++static void
++exercise(int slot)
++{
++	SDL_GameController *pad = registered_controllers[slot];
++	SDL_Joystick *joy = SDL_GameControllerGetJoystick(pad);
++	const int buttons[] = {
++		SDL_CONTROLLER_BUTTON_X, SDL_CONTROLLER_BUTTON_A,
++		SDL_CONTROLLER_BUTTON_B, SDL_CONTROLLER_BUTTON_Y,
++		SDL_CONTROLLER_BUTTON_LEFTSHOULDER, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER,
++		-1, -1, SDL_CONTROLLER_BUTTON_BACK, SDL_CONTROLLER_BUTTON_START
++	};
++	const int dirs[] = {
++		SDL_CONTROLLER_BUTTON_DPAD_LEFT, SDL_CONTROLLER_BUTTON_DPAD_RIGHT,
++		SDL_CONTROLLER_BUTTON_DPAD_UP, SDL_CONTROLLER_BUTTON_DPAD_DOWN
++	};
++	for (int i = 0; i < 10; i++)
++	{
++		if (buttons[i] < 0) continue;
++		for (int pressed = 1; pressed >= 0; pressed--)
++		{
++			assert(!SDL_JoystickSetVirtualButton(joy, i, pressed));
++			check_event(slot, buttons[i], pressed);
++		}
++	}
++	for (int i = 0; i < 4; i++)
++	{
++		assert(!SDL_JoystickSetVirtualAxis(joy, i / 2, i % 2 ? 32767 : -32768));
++		check_event(slot, dirs[i], 1);
++		assert(!SDL_JoystickSetVirtualAxis(joy, i / 2, 0));
++		check_event(slot, dirs[i], 0);
++	}
++	assert(!SDL_JoystickSetVirtualAxis(joy, 0, -32768));
++	check_event(slot, SDL_CONTROLLER_BUTTON_DPAD_LEFT, 1);
++	assert(!SDL_JoystickSetVirtualAxis(joy, 1, 32767));
++	check_event(slot, SDL_CONTROLLER_BUTTON_DPAD_DOWN, 1);
++	assert(SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_LEFT));
++	assert(!SDL_JoystickSetVirtualAxis(joy, 0, 0));
++	check_event(slot, SDL_CONTROLLER_BUTTON_DPAD_LEFT, 0);
++	assert(!SDL_JoystickSetVirtualAxis(joy, 1, 0));
++	check_event(slot, SDL_CONTROLLER_BUTTON_DPAD_DOWN, 0);
++}
++
++int main(void)
++{
++	SDL_VirtualJoystickDesc snes = {
++		.version = SDL_VIRTUAL_JOYSTICK_DESC_VERSION,
++		.type = SDL_JOYSTICK_TYPE_UNKNOWN, .naxes = 2, .nbuttons = 10,
++		.vendor_id = 0x081f, .product_id = 0xe401, .name = "USB gamepad           "
++	};
++	set_defaults();
++	assert(!SDL_Init(SDL_INIT_GAMECONTROLLER));
++	pads[0] = SDL_JoystickAttachVirtualEx(&snes);
++	pads[1] = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER, 6, 15, 1);
++	pads[2] = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER, 6, 15, 1);
++	snes.name = "USB gamepad";
++	pads[3] = SDL_JoystickAttachVirtualEx(&snes);
++	for (int i = 0; i < 4; i++) assert(pads[i] >= 0);
++	IN_Controller_Init(false);
++	assert(IN_GetDetectedGamepadCount() == 4);
++	for (int i = 0; i < 4; i++)
++	{
++		assert(IN_GetDetectedGamepadId(i) == SDL_JoystickGetDeviceInstanceID(pads[i]));
++		const qboolean digital = i == 0 || i == 3;
++		assert(Key_IsGameBirdPad(i) == digital);
++		assert(!strcmp(Key_KeynumToString_Joy(K_BTN_WEST, i), digital ? "North" : "BTN_WEST"));
++		assert(!strcmp(Key_KeynumToString_Joy(K_BTN_NORTH, i), digital ? "West" : "BTN_NORTH"));
++	}
++	while (SDL_PollEvent(NULL)) SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
++	exercise(0);
++	exercise(3);
++	SDL_Joystick *analog = SDL_GameControllerGetJoystick(registered_controllers[1]);
++	assert(!SDL_JoystickSetVirtualAxis(analog, 0, 15000));
++	SDL_GameControllerUpdate();
++	assert(SDL_GameControllerGetAxis(registered_controllers[1], SDL_CONTROLLER_AXIS_LEFTX) == 15000);
++	for (int i = 0; i < 4; i++) SDL_GameControllerClose(registered_controllers[i]);
++	for (int i = 3; i >= 0; i--) assert(!SDL_JoystickDetachVirtual(pads[i]));
++	SDL_Quit();
++	puts("SDL2 USB SNES pads on ports 1 and 4 and a native analog stick passed");
++	return 0;
++}
+--- a/tests/screen_image/gamebird_hud_test.c
++++ b/tests/screen_image/gamebird_hud_test.c
+@@ -1205,0 +1206,38 @@ static void test_small_text(void)
++static void test_hdmi_safe_area(void)
++{
++    setup(640, 480);
++    assert(setenv("GAMEBIRD_TV_MODE", "0", 1) == 0);
++    SCR_DrawStats();
++    assert(icon_x[3] + 32 == 636 && icon_y[3] == 4);
++    assert(icon_y[0] + 32 == 476);
++
++    assert(setenv("GAMEBIRD_TV_MODE", "1", 1) == 0);
++    setup(640, 480);
++    SCR_DrawStats();
++    assert(icon_x[3] + 32 == 604 && icon_y[3] == 28);
++    assert(icon_y[0] + 32 == 452);
++    assert(icon_x[1] - icon_x[0] == 192 && icon_x[2] - icon_x[1] == 192);
++
++    /* Keep the divider fixed. Only the outer edges need the TV inset. */
++    for (int row = 0; row < 2; ++row)
++    {
++        ss_viewport_t full = {.y = 240 * row, .w = 640, .h = 240, .active = true};
++        ss_viewport_t safe = SCR_GameBirdHUDViewport(full);
++        assert(safe.x == 32 && safe.w == 576 && safe.h == 216);
++        assert(safe.y == (row ? 240 : 24) && safe.active);
++        assert(full.y == 240 * row && full.w == 640 && full.h == 240);
++        for (int column = 0; column < 2; ++column)
++        {
++            ss_viewport_t tile = {.x = 320 * column, .y = 240 * row, .w = 320, .h = 240};
++            tile = SCR_GameBirdHUDViewport(tile);
++            assert(tile.x == (column ? 320 : 32) && tile.w == 288);
++            assert(tile.y == safe.y && tile.h == safe.h);
++        }
++    }
++    setup(240, 240);
++    SCR_DrawStats();
++    assert(icon_y[3] == 4 && icon_x[3] + 24 == 236);
++    assert(unsetenv("GAMEBIRD_TV_MODE") == 0);
++    puts("HDMI HUD bounds and split dividers passed at 640x480");
++}
++
+@@ -1207,0 +1246 @@ int main(void)
++    test_hdmi_safe_area();

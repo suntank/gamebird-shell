@@ -1,6 +1,6 @@
-# Plastic Platoon for Game Bird RC5
+# Plastic Platoon for Game Bird HDMI trial
 
-The upstream source is [suntank/plasticPlatoon at a8954e00](https://github.com/suntank/plasticPlatoon/tree/a8954e00ba485395f13b61fba9e9af9e8920af2d). The unmodified client reproduced the RC4 binary byte for byte with the 29 December 2026 build date. The RC5 build fixes display labels only. The handheld SDL name is `GameBird Controls`. The four bindings in `baseq2/gamebird.cfg` remain unchanged.
+The upstream source is [suntank/plasticPlatoon at a8954e00](https://github.com/suntank/plasticPlatoon/tree/a8954e00ba485395f13b61fba9e9af9e8920af2d). The unmodified client reproduced the RC4 binary byte for byte with the 29 December 2026 build date. The RC5 display labels are retained. This build adds HDMI sound and HUD margins, USB SNES pad support and an analog menu fix. The handheld SDL name is `GameBird Controls`. The four bindings in `baseq2/gamebird.cfg` remain unchanged.
 
 | Physical key | Logical SDL binding | Default |
 | --- | --- | --- |
@@ -23,15 +23,25 @@ bash tools/kit/platoon/build-arm.sh
 sha256sum ../quake2
 ```
 
-The release binary SHA-256 is `07ca7009d1724dd0f6f50dbec5b4ce46c8d7d7497dfeb251d29612d6720a2b71`. To use the upstream tree instead of the archive, check out the pinned revision in a clean directory and apply `patch -F0 -p1 < physical-buttons.patch` before building. The patch uses exact line numbers for that revision.
+The trial binary SHA-256 is `a11367c8e5e988d0513bcbff1ff69197ea7c6da81f5c9b7de3d0d39924d91187`. To use the upstream tree instead of the archive, check out the pinned revision in a clean directory and apply `patch -F0 -p1 < physical-buttons.patch` followed by `patch -F0 -p1 < tv-controllers.patch` before building. Both patches use the pinned revision.
 
 ## Stage and test the image overlay
 
-From the shell repository, supply a Git checkout of the upstream source, an SDK, the original RC4 game directory, and an empty output directory. Install qemu-arm or set QEMU_ARM to its path. The script reads only the pinned Git archive, validates the RC4 inputs, builds with two jobs, compares dependencies, and checks every bind line. The upstream input and HUD tests run on the host. A static ARM test exercises the real label resolver, split profiles, compact menu values, and player-tip drawing at 240×240 and in 120×240 split views. It simulates pad names and the display backend.
+From the shell repository, supply a Git checkout of the upstream source, an SDK, the original RC4 game directory, and an empty output directory. Install qemu-arm or set QEMU_ARM to its path. The script reads only the pinned Git archive, validates the RC4 inputs, builds with two jobs, compares dependencies, and checks every bind line. The input and HUD tests run on the host. The virtual controller test requires SDL2 development headers with SDL_JoystickAttachVirtualEx (SDL 2.24 or later). A static ARM test exercises the real label resolver, split profiles, compact menu values, and player-tip drawing at 240×240 and in 120×240 split views. It simulates pad names and the display backend.
 
 ```sh
 tools/kit/platoon/stage.sh "$PLATOON_REPO" "$ARMHF_SDK" "$RC4_GAME" build/pp-rebuild
 tools/kit/platoon/source.sh "$PLATOON_REPO" build/pp-rebuild/plastic-platoon-client-source.tar.gz
 ```
 
-Overlay only `payload/` on the RC4 game directory in the image. The launcher, renderer, game module, music, effects, graphics, maps, and existing saves stay untouched. Include the source archive alongside the image. On hardware, verify the aim prompt and the modifier plus Select chord, then recheck with an external pad in a second seat.
+Overlay only `payload/` on the RC4 game directory in the image. The game launcher now selects HDMI and a 640×480 mode when the TV marker exists. Keep the executable bit on launch.sh and quake2. The renderer, game module, music, effects, graphics, maps, and existing saves stay untouched. Include the source archive alongside the image. On hardware, verify the aim prompt and the modifier plus Select chord, then recheck with an external pad in a second seat.
+
+## Physical test
+
+With HDMI connected, check TV audio in the menu and game. Try one tilt,
+neutral, then another tilt with an Xbox or Logitech stick. Connect the two
+081f:e401 SNES adapters alongside those controllers. Both SNES pads should
+use the physical layout above with their own D-pad. Check the outer HUD
+corners in single player and split screen. A 5% inset applies to outer
+edges in TV mode. The sight and split divider stay in place. Recheck the
+handheld display, sound, and controls at 240×240 with HDMI disconnected.

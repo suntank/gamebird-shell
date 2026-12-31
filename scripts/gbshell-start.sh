@@ -7,6 +7,10 @@ tv_arg=
 if [ -e /run/gamebird-tv-mode ]; then
   mode=tv
   tv_arg=--tv-mode
+  # SDL games and the shell use the default ALSA card unless given a PCM.
+  # Use the same stable HDMI name as RetroArch, only for this TV session.
+  export SDL_AUDIODRIVER=alsa
+  export AUDIODEV=hdmi:CARD=vc4hdmi,DEV=0
 fi
 
 # Loading the panel in initramfs can make it fb0 instead of fb1. Resolve both

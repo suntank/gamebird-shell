@@ -20,7 +20,10 @@ class ShellDisplayTest(unittest.TestCase):
         self.shell = self.root / "shell"
         (self.shell / "build").mkdir(parents=True)
         executable = self.shell / "build/gbshell"
-        executable.write_text("#!/usr/bin/env python3\nimport json, sys\nprint(json.dumps(sys.argv[1:]))\n")
+        executable.write_text(
+            "#!/usr/bin/env python3\nimport json, os, sys\n"
+            "print(json.dumps([sys.argv[1:], os.getenv('SDL_AUDIODRIVER'), os.getenv('AUDIODEV')]))\n"
+        )
         executable.chmod(0o755)
         text = (PROJECT / "scripts/gbshell-start.sh").read_text()
         text = text.replace("shell_dir=/home/gamebird/gamebird-shell", f"shell_dir='{self.shell}'")
@@ -54,9 +57,18 @@ class ShellDisplayTest(unittest.TestCase):
         (connector / "status").write_text("connected\n" if connected else "disconnected\n")
 
     def launch(self, expected):
-        result = subprocess.run(["sh", str(self.script)], capture_output=True, text=True, timeout=3)
+        result = subprocess.run(["sh", str(self.script)], capture_output=True, text=True, timeout=3,
+                                env={"PATH": "/usr/bin:/bin", "SDL_AUDIODRIVER": "inherited",
+                                     "AUDIODEV": "default"})
         self.assertEqual(result.returncode, expected, result.stderr)
-        return json.loads(result.stdout) if expected == 0 else result.stderr
+        if expected:
+            return result.stderr
+        args, driver, device = json.loads(result.stdout)
+        if self.mode.exists():
+            self.assertEqual((driver, device), ("alsa", "hdmi:CARD=vc4hdmi,DEV=0"))
+        else:
+            self.assertEqual((driver, device), ("inherited", "default"))
+        return args
 
     def test_early_panel_fb0_is_selected_in_handheld_mode(self):
         self.panel("fb0", "card0")

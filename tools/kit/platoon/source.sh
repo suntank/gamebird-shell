@@ -11,7 +11,8 @@ mkdir -p "$src/tools/kit/platoon"
 git -C "$1" archive "$commit" src Makefile LICENSE HISTORY.md ASSET-LICENSE.md \
     packaging/gamebird tests/input tests/screen_image | tar -xC "$src"
 patch --batch -F0 -p1 -d "$src" < "$tools/physical-buttons.patch"
-install -m 644 "$tools"/{README.md,physical-buttons.patch,test-labels.c} "$src/tools/kit/platoon/"
+patch --batch -F0 -p1 -d "$src" < "$tools/tv-controllers.patch"
+install -m 644 "$tools"/{README.md,physical-buttons.patch,tv-controllers.patch,test-labels.c} "$src/tools/kit/platoon/"
 install -m 755 "$tools"/{stage,source,build-arm}.sh "$src/tools/kit/platoon/"
 cp "$tools/README.md" "$src/README.md"
 LC_ALL=C tar --sort=name --mtime=@1798632000 --owner=0 --group=0 --numeric-owner \
