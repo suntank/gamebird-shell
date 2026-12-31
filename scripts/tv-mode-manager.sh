@@ -13,16 +13,57 @@ autoconfig_destination_dir=/home/gamebird/.config/retroarch/autoconfig
 gpio_device=gamebird-controls
 gpio_driver=/sys/bus/platform/drivers/gpio-keys
 drm_class=/sys/class/drm
+graphics_class=/sys/class/graphics
+fb_devices=/dev
+shell_tasks=/sys/fs/cgroup/system.slice/gbshell.service/cgroup.procs
+proc_root=/proc
 spi_device=/sys/bus/spi/devices/spi0.0
 last_display_error=
 profile_checks_left=0
 
+# Restarting gbshell also kills its children. Leave its display, buttons and
+# active input file alone until the game (or console) has actually returned.
+# Reading cgroup.procs avoids a process-table scan on the Zero 2 W.
+shell_busy() {
+  if [ -r "$shell_tasks" ]; then
+    while IFS= read -r pid; do
+      if IFS= read -r name 2>/dev/null < "$proc_root/$pid/comm"; then
+        case "$name" in gbshell|gbshell-start.s*) ;; *) return 0 ;; esac
+      fi
+    done < "$shell_tasks"
+    return 1
+  fi
+  # Older images without unified cgroups still run games under gblaunch.
+  pgrep -x 'gblaunch|retroarch' >/dev/null 2>&1
+}
+
+hdmi_framebuffer_ready() {
+  # Match both fbdev parent layouts accepted by gbshell-start.sh. HPD can
+  # arrive well before KMS publishes a usable framebuffer, especially at boot.
+  card=${1%-HDMI-A-*}
+  for fb in "$graphics_class"/fb[0-9]*; do
+    [ -e "$fb/device" ] && [ -e "$fb_devices/${fb##*/}" ] || continue
+    if [ "$fb/device" -ef "$card" ] || [ "$fb/device" -ef "$card/device" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 hdmi_connected() {
   for status in "$drm_class"/card*-HDMI-A-*/status; do
     [ -r "$status" ] || continue
-    if IFS= read -r connection < "$status" && [ "$connection" = connected ]; then
-      return 0
+    IFS= read -r connection < "$status" && [ "$connection" = connected ] || continue
+    connector=${status%/status}
+    # A vc4 framebuffer can outlive the link. During a hotplug the connector
+    # reports connected before it has an active encoder or valid timings.
+    if [ -e "$connector/enabled" ]; then
+      IFS= read -r encoder < "$connector/enabled" && [ "$encoder" = enabled ] || continue
     fi
+    if [ -e "$connector/modes" ]; then
+      IFS= read -r timing < "$connector/modes" && [ -n "$timing" ] || continue
+    fi
+    hdmi_framebuffer_ready "$connector" && return 0
   done
   return 1
 }
@@ -93,16 +134,18 @@ set_active_input_config() {
   # Keep this distinct from gbshell's own atomic-write temporary file.
   temporary="${active_input_config}.tv-mode.tmp"
   if [ -r "$source" ]; then
-    cp "$source" "$temporary"
-  else
+    cp "$source" "$temporary" || return 1
+  elif [ "$source" = "$handheld_input_config" ]; then
     # A missing saved handheld profile is valid: RetroArch will use its
     # controller autoconfiguration instead of failing launch validation.
-    : > "$temporary"
+    : > "$temporary" || return 1
+  else
+    return 1
   fi
   # gbshell runs as the gamebird user and refreshes the handheld bindings just
   # before launching RetroArch.  Keep the volatile handoff writable by it.
-  chown gamebird:gamebird "$temporary"
-  chmod 0644 "$temporary"
+  chown gamebird:gamebird "$temporary" || return 1
+  chmod 0644 "$temporary" || return 1
   mv -f "$temporary" "$active_input_config"
 }
 
@@ -128,6 +171,7 @@ install_autoconfig() {
 }
 
 apply_mode() {
+  if shell_busy; then return 1; fi
   if hdmi_connected; then
     mode=tv
   else
@@ -142,6 +186,8 @@ apply_mode() {
   if [ "$profile_checks_left" -eq 0 ]; then profile_checks_left=30; fi
   profile_checks_left=$((profile_checks_left - 1))
 
+  # A game may have started while HDMI modes or profiles were being read.
+  if [ "$mode" != "$previous" ] && shell_busy; then return 1; fi
   if ! set_panel_display "$mode"; then
     display_error=$panel_error
     if [ "$display_error" != "$last_display_error" ]; then
@@ -158,19 +204,34 @@ apply_mode() {
     last_display_error=
   fi
 
+  if [ "$mode" != "$previous" ] || [ ! -e "$active_input_config" ]; then
+    profile=$handheld_input_config
+    if [ "$mode" = tv ]; then profile=$tv_input_config; fi
+    if ! set_active_input_config "$profile"; then
+      if [ "$mode" = tv ] && [ "$previous" = handheld ]; then
+        echo "GameBird TV mode: cannot prepare $profile; keeping handheld mode" >&2
+        set_panel_display handheld force || :
+        return 1
+      fi
+      # Never strand the player on a disconnected TV. The shell also writes
+      # this runtime file when it starts and before launching RetroArch.
+      echo "GameBird TV mode: could not restore $profile" >&2
+    fi
+  fi
+
+  # Record the handoff in /run before changing the marker that the launcher
+  # reads. A watcher restart must not lose a pending display switch. The
+  # boot-time --apply runs before gbshell, so it needs no restart.
+  if [ "$mode" != "$previous" ] && [ "${1:-}" = --watch ]; then
+    : > "$state_file.restart"
+  fi
   if [ "$mode" = tv ]; then
     if [ "$previous" != tv ]; then : > "$state_file"; fi
-    if [ "$previous" != tv ] || [ ! -e "$active_input_config" ]; then
-      set_active_input_config "$tv_input_config"
-    fi
     if [ -e "$gpio_driver/$gpio_device" ]; then
       printf '%s' "$gpio_device" > "$gpio_driver/unbind"
     fi
   else
     if [ "$previous" = tv ]; then rm -f "$state_file"; fi
-    if [ "$previous" != handheld ] || [ ! -e "$active_input_config" ]; then
-      set_active_input_config "$handheld_input_config"
-    fi
     if [ ! -e "$gpio_driver/$gpio_device" ]; then
       printf '%s' "$gpio_device" > "$gpio_driver/bind"
     fi
@@ -184,11 +245,13 @@ case "${1:---watch}" in
     apply_mode || true
     ;;
   --watch)
-    apply_mode || true
+    # A cable change between --apply and this service starting still needs a
+    # restart, as does one observed on the first poll after monitor recovery.
     while :; do
-      if apply_mode; then
+      apply_mode --watch || :
+      if [ -e "$state_file.restart" ] && ! shell_busy; then
         # gbshell-start.sh reads state_file and selects the correct framebuffer.
-        systemctl try-restart gbshell.service || true
+        if systemctl try-restart gbshell.service; then rm -f "$state_file.restart"; fi
       fi
       sleep 1
     done

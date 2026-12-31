@@ -315,6 +315,97 @@ fi
     else unsetenv("GAMEBIRD_N64_DIGITAL");
   }
   {
+    // Reproduce the reported 081f:e401 pad, including its trailing spaces,
+    // late joydev slot and a layout where two kernel buttons once aliased.
+    LibraryState tv;
+    tv.tv_mode = true;
+    tv.settings.menu_animations = false;
+    tv.tv_mode_notice_until_ms = 3000;
+    gb::ui::UIState ui;
+    ui.screen = Screen::InputSetup;
+    ui.show_diagnostics = false;
+    ui.needs_redraw = false;
+    UpdateTvModeState(ui, tv, 3000);
+    Expect(ui.needs_redraw && !tv.tv_mode_notice_until_ms, "TV timeout requests a clean idle frame");
+    gb::platform::EvdevDeviceInfo pad{.path="/dev/input/event0", .name="USB gamepad           ",
+        .bus="usb", .bus_type=BUS_USB, .vendor=0x081f, .product=0xe401, .is_gamepad=true,
+        .joypad_index=-1, .directions_on_xy=true, .usb_snes_layout=true};
+    tv.tv_mode_notice_until_ms = 8000;
+    tv.input_devices = {pad};
+    UpdateTvModeState(ui, tv, 3500);
+    Expect(tv.tv_external_controller && !tv.tv_mode_notice_until_ms,
+           "late USB gamepad removes plug-in banner before joydev appears");
+    tv.input_devices.clear();
+    UpdateTvModeState(ui, tv, 4000);
+    Expect(!tv.tv_external_controller && tv.tv_mode_notice_until_ms == 7000, "unplug notice is temporary");
+    pad.joypad_index = 1;
+    tv.input_devices = {pad};
+    UpdateTvModeState(ui, tv, 4500);
+    auto selected = SelectRetroArchInput(tv, RetroArchInputUse::Menu);
+    Expect(selected.indices == std::vector<int>{0}, "TV udev can have a single pad on js1");
+    Args local = args;
+    local.settings_path = (dir / "usb-controls.json").string();
+    local.active_input_path = (dir / "active-test.cfg").string();
+    fs::copy_file("config/retroarch-tv-input.cfg", dir / "retroarch-tv-input.cfg");
+    tv.last_input_device = pad.name;
+    tv.last_input_path = pad.path;
+    tv.last_input_bus_type = pad.bus_type;
+    tv.last_input_vendor = pad.vendor;
+    tv.last_input_product = pad.product;
+    tv.last_input_has_id = true;
+    tv.last_input_raw_type = EV_KEY;
+    tv.last_input_raw_code = BTN_THUMB;
+    auto event = [&](Button b, unsigned short type, unsigned short code, int value,
+                     const std::string& binding, int hold=80) {
+      return gb::platform::InputEvent{.button=b,.device_name=pad.name,.device_path=pad.path,
+          .bus_type=pad.bus_type,.vendor=pad.vendor,.product=pad.product,.raw_type=type,
+          .raw_code=code,.raw_value=value,.hold_ms=hold,.retroarch_joypad_index=1,
+          .retroarch_binding=binding};
+    };
+    auto release = event(Button::A, EV_KEY, BTN_THUMB, 0, "btn:1");
+    const auto capture = [&](const auto& e) {
+      Expect(HandleCaptureInputEvent(e, ui, tv, local), "capture consumes the physical input");
+    };
+    const auto begin = [&] {
+      HandleButton(Button::A, ui, tv, db, local);
+      Expect(tv.input_capture_active && CaptureOrder(tv).size() == 12, "SNES compact setup");
+      capture(release);
+      Expect(tv.input_capture_step == 0 && !tv.input_capture_arming, "opening press is ignored");
+    };
+    SavePreview(previews, "tv-usb-idle", ui, tv);
+    begin();
+    capture(event(Button::Up, EV_ABS, ABS_Y, -1, "axis:-1"));
+    capture(event(Button::A, EV_KEY, BTN_THUMB, 0, "btn:1", 3100));
+    Expect(!tv.input_capture_active && tv.input_profiles.empty() && !fs::exists(local.settings_path),
+        "cancel leaves saved preferences unchanged");
+    begin();
+    SavePreview(previews, "tv-usb-map", ui, tv);
+    capture(event(Button::Up, EV_ABS, ABS_Y, -1, "axis:-1"));
+    capture(event(Button::Down, EV_ABS, ABS_Y, 1, "axis:+1"));
+    capture(event(Button::Left, EV_ABS, ABS_X, -1, "axis:-0"));
+    capture(event(Button::Right, EV_ABS, ABS_X, 1, "axis:+0"));
+    for (int n : {2, 1, 0, 3, 4, 5, 9, 8}) {
+      Expect(!fs::exists(local.settings_path), "only commit a complete remap");
+      capture(event(gb::platform::kUsbSnesButtons[n], EV_KEY, BTN_TRIGGER + n, 0, "btn:" + std::to_string(n)));
+    }
+    Expect(!tv.input_capture_active && tv.status == "Remap saved", "pad saved after Select");
+    gb::core::RuntimeSettings loaded;
+    std::string err;
+    Expect(gb::core::LoadRuntimeSettings(local.settings_path,loaded,err), "read saved USB remap");
+    tv.input_profiles = ParseInputProfiles(loaded.input_profiles);
+    Expect(ApplyInputMapping(tv,release,Screen::Tools) == Button::B, "USB keycode restored after reload");
+    release.product++;
+    Expect(ApplyInputMapping(tv,release,Screen::Tools) == Button::A, "different USB ID stays independent");
+    std::ifstream active(local.active_input_path);
+    std::string cfg((std::istreambuf_iterator<char>(active)), {});
+    for (auto key : {"input_player1_up_axis = \"-1\"","input_player1_left_axis = \"-0\"",
+                     "input_player1_a_btn = \"2\"","input_player1_b_btn = \"1\"",
+                     "input_enable_hotkey_btn = \"8\"","input_exit_emulator_btn = \"9\"",
+                     "input_player1_joypad_index = \"0\"","input_joypad_driver = \"udev\""}) {
+      Expect(cfg.find(key) != std::string::npos, key);
+    }
+  }
+  {
     const auto wifi = ParseWifiConnection(
         "GENERAL.STATE:100 (connected)\nGENERAL.CONNECTION:Home\\:WiFi\n"
         "GENERAL.IP4-CONNECTIVITY:2 (portal)\nIP4.ADDRESS[1]:192.168.100.200/24\n");

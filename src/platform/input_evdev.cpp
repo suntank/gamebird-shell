@@ -7,6 +7,7 @@
 #include <cstring>
 #include <exception>
 #include <filesystem>
+#include <limits>
 #include <set>
 #include <string>
 #include <vector>
@@ -36,6 +37,8 @@ struct ProbeResult {
   bool is_gamepad = false;
   bool is_keyboard = false;
   bool is_mouse = false;
+  bool xy_pad_candidate = false;
+  bool usb_snes_layout = false;
   int gamepad_score = 0;
   int keyboard_score = 0;
 };
@@ -120,17 +123,41 @@ ProbeResult ProbeEventDevice(const std::string& event_path, int fd) {
   const bool has_rel_xy = TestBit(rel_bits, REL_X) && TestBit(rel_bits, REL_Y);
   out.is_mouse = has_mouse_btn || (has_ev_rel && has_rel_xy);
 
-  const bool has_btn_south = TestBit(key_bits, BTN_SOUTH);
-  const bool has_btn_east = TestBit(key_bits, BTN_EAST);
   const bool has_btn_start = TestBit(key_bits, BTN_START);
   const bool has_btn_select = TestBit(key_bits, BTN_SELECT);
   const bool has_btn_gamepad = TestBit(key_bits, BTN_GAMEPAD);
   const bool has_dpad_buttons = TestBit(key_bits, BTN_DPAD_UP) || TestBit(key_bits, BTN_DPAD_DOWN) ||
                                 TestBit(key_bits, BTN_DPAD_LEFT) || TestBit(key_bits, BTN_DPAD_RIGHT);
   const bool has_hat_axes = TestBit(abs_bits, ABS_HAT0X) || TestBit(abs_bits, ABS_HAT0Y);
+  const bool has_xy = TestBit(abs_bits, ABS_X) && TestBit(abs_bits, ABS_Y);
+  const auto all_keys = [&](int first, int last) {
+    for (int code = first; code <= last; ++code) {
+      if (!TestBit(key_bits, code)) return false;
+    }
+    return true;
+  };
+  // Older USB adapters often advertise joystick or numbered buttons and
+  // two axes without BTN_GAMEPAD. Reject pointers and axis-only sensors.
+  const bool legacy_pad = !out.is_mouse && (has_xy || has_dpad_buttons || has_hat_axes) &&
+      (all_keys(BTN_TRIGGER, BTN_THUMB) || all_keys(BTN_0, BTN_1));
+  const bool has_extra_axes = [&] {
+    for (int code = ABS_Y + 1; code <= ABS_MAX; ++code) {
+      if (TestBit(abs_bits, code)) return true;
+    }
+    return false;
+  }();
+  out.xy_pad_candidate = out.bus_type == BUS_USB && !out.is_mouse &&
+      has_xy && !has_extra_axes && !has_dpad_buttons && !TestBit(key_bits, BTN_TRIGGER_HAPPY1) &&
+      !TestBit(key_bits, BTN_THUMBL) && !TestBit(key_bits, BTN_THUMBR) &&
+      (legacy_pad || has_btn_gamepad);
+  // Other two-axis USB joysticks can have the same range as this D-pad.
+  // Only apply this adapter's button order to its ten-button variant.
+  out.usb_snes_layout = out.xy_pad_candidate && out.vendor == 0x081f && out.product == 0xe401 &&
+      all_keys(BTN_TRIGGER, BTN_BASE4) && !TestBit(key_bits, BTN_BASE5) &&
+      !TestBit(key_bits, BTN_BASE6) && !has_btn_gamepad;
 
   out.gamepad_score = 0;
-  if (has_btn_gamepad || (has_btn_south && has_btn_east)) {
+  if (has_btn_gamepad || legacy_pad) {
     out.gamepad_score += 6;
   }
   if (has_btn_start || has_btn_select) {
@@ -178,12 +205,13 @@ ProbeResult ProbeEventDevice(const std::string& event_path, int fd) {
   return out;
 }
 
-std::vector<ProbeResult> ProbeAllEventDevices(InputWatch* watch = nullptr) {
+std::vector<ProbeResult> ProbeAllEventDevices(const std::string& directory = "/dev/input",
+                                              InputWatch* watch = nullptr) {
   std::vector<ProbeResult> probes;
   try {
-    for (const auto& entry : std::filesystem::directory_iterator("/dev/input")) {
+    for (const auto& entry : std::filesystem::directory_iterator(directory)) {
       const std::string path = entry.path().string();
-      if (path.find("/dev/input/event") != 0) {
+      if (!entry.path().filename().string().starts_with("event")) {
         continue;
       }
       const int fd = open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
@@ -205,21 +233,22 @@ std::vector<ProbeResult> ProbeAllEventDevices(InputWatch* watch = nullptr) {
   return probes;
 }
 
-std::filesystem::path CanonicalInputDevicePath(const std::string& input_name) {
+std::filesystem::path CanonicalInputDevicePath(const std::string& directory, const std::string& input_name) {
   std::error_code ec;
   const auto path = std::filesystem::weakly_canonical(
-      std::filesystem::path("/sys/class/input") / input_name / "device", ec);
+      std::filesystem::path(directory) / input_name / "device", ec);
   return ec ? std::filesystem::path() : path;
 }
 
-std::string FindJoystickForEvent(const std::string& event_path) {
+std::string FindJoystickForEvent(const std::string& event_path, const std::string& directory,
+                                 const std::string& sys_input_dir) {
   const auto event_name = std::filesystem::path(event_path).filename().string();
-  const auto event_device = CanonicalInputDevicePath(event_name);
+  const auto event_device = CanonicalInputDevicePath(sys_input_dir, event_name);
   if (event_device.empty()) {
     return {};
   }
   std::error_code ec;
-  for (const auto& entry : std::filesystem::directory_iterator("/dev/input", ec)) {
+  for (const auto& entry : std::filesystem::directory_iterator(directory, ec)) {
     if (ec) {
       break;
     }
@@ -227,7 +256,7 @@ std::string FindJoystickForEvent(const std::string& event_path) {
     if (name.rfind("js", 0) != 0) {
       continue;
     }
-    if (CanonicalInputDevicePath(name) == event_device) {
+    if (CanonicalInputDevicePath(sys_input_dir, name) == event_device) {
       return entry.path().string();
     }
   }
@@ -327,12 +356,16 @@ bool EvdevInput::OpenDevicePath(const std::string& path, const bool grab_input) 
     if (ioctl(fd, EVIOCGABS(code), &info) != 0) {
       return;
     }
+    if (info.maximum <= info.minimum) return;
     axis.present = true;
     axis.min = info.minimum;
     axis.max = info.maximum;
-    axis.center = (info.minimum + info.maximum) / 2;
-    const int span = std::max(0, info.maximum - info.minimum);
-    axis.deadzone = std::max(info.flat, std::max(1, span / 6));
+    const auto maximum = static_cast<std::int64_t>(info.maximum);
+    axis.center = static_cast<int>((info.minimum + maximum) / 2);
+    const auto span = maximum - info.minimum;
+    // A three-position axis (-1..1 or 0..2) has no room for a deadzone.
+    axis.deadzone = static_cast<int>(std::min<std::int64_t>(
+        std::max<std::int64_t>(info.flat, span / 6), std::max<std::int64_t>(0, span / 2 - 1)));
   };
   configure_axis(ABS_X, dev.abs_x);
   configure_axis(ABS_Y, dev.abs_y);
@@ -342,6 +375,13 @@ bool EvdevInput::OpenDevicePath(const std::string& path, const bool grab_input) 
   configure_axis(ABS_RZ, dev.abs_rz);
   configure_axis(ABS_BRAKE, dev.abs_brake);
   configure_axis(ABS_GAS, dev.abs_gas);
+  const auto pad_axis = [&](const Device::AxisState& axis) {
+    if (!axis.present) return false;
+    const auto span = static_cast<std::int64_t>(axis.max) - axis.min;
+    return span == 2 || probe.usb_snes_layout;
+  };
+  dev.directions_on_xy = probe.xy_pad_candidate && pad_axis(dev.abs_x) && pad_axis(dev.abs_y);
+  dev.usb_snes_layout = dev.directions_on_xy && probe.usb_snes_layout;
 
   if (grab_input) {
     if (ioctl(fd, EVIOCGRAB, 1) == 0) {
@@ -362,6 +402,10 @@ bool EvdevInput::OpenDevicePath(const std::string& path, const bool grab_input) 
   if (dev.is_bluetooth) {
     msg += " bt";
   }
+  if (dev.is_gamepad) {
+    msg += " pad js=" + std::to_string(dev.joypad_index);
+    if (dev.directions_on_xy) msg += " xy-dpad";
+  }
   if (dev.grabbed) {
     msg += " grabbed";
   }
@@ -373,8 +417,16 @@ bool EvdevInput::OpenDevicePath(const std::string& path, const bool grab_input) 
 }
 
 void EvdevInput::PopulateJoystickMaps(Device& dev) {
-  const std::string js_path = FindJoystickForEvent(dev.path);
+  dev.joypad_index = -1;
+  dev.js_button_index.clear();
+  dev.js_axis_index.clear();
+  const std::string js_path = FindJoystickForEvent(dev.path, input_dir_, sys_input_dir_);
   if (js_path.empty()) {
+    return;
+  }
+  const int js_fd = open(js_path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+  if (js_fd < 0) {
+    watch_.Reset();
     return;
   }
   const std::string js_name = std::filesystem::path(js_path).filename().string();
@@ -384,10 +436,6 @@ void EvdevInput::PopulateJoystickMaps(Device& dev) {
     } catch (const std::exception&) {
       dev.joypad_index = -1;
     }
-  }
-  const int js_fd = open(js_path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-  if (js_fd < 0) {
-    return;
   }
 
   std::array<unsigned short, KEY_MAX - BTN_MISC + 1> button_map {};
@@ -399,21 +447,26 @@ void EvdevInput::PopulateJoystickMaps(Device& dev) {
     }
   }
   std::array<unsigned char, ABS_CNT> axis_map {};
-  if (ioctl(js_fd, JSIOCGAXMAP, axis_map.data()) >= 0) {
-    for (std::size_t i = 0; i < axis_map.size(); ++i) {
-      dev.js_axis_index[axis_map[i]] = static_cast<int>(i);
+  unsigned char axis_count = 0;
+  if (ioctl(js_fd, JSIOCGAXES, &axis_count) >= 0 &&
+      ioctl(js_fd, JSIOCGAXMAP, axis_map.data()) >= 0) {
+    // Padding is zero, the same code as ABS_X. It must never overwrite X.
+    for (std::size_t i = 0; i < std::min<std::size_t>(axis_count, axis_map.size()); ++i) {
+      dev.js_axis_index.try_emplace(axis_map[i], static_cast<int>(i));
     }
   }
   close(js_fd);
 }
 
-bool EvdevInput::Init(const std::string& device_path, const bool grab_input) {
+bool EvdevInput::Init(const std::string& device_path, const bool grab_input, const bool allow_empty) {
   Shutdown();
   requested_path_ = device_path;
   auto_mode_ = (device_path == "auto");
+  allow_empty_ = allow_empty;
   grab_input_ = grab_input;
   last_refresh_ms_ = 0;
   if (!RefreshDevices(true) || devices_.empty()) {
+    if (allow_empty && auto_mode_) return true;
     core::Log(core::LogLevel::Error,
               auto_mode_ ? "No suitable /dev/input/event* devices found."
                          : "evdev input unavailable: " + device_path);
@@ -469,16 +522,25 @@ bool EvdevInput::RefreshDevices(const bool force) {
     // On the handheld, closing even an unused evdev descriptor can block
     // for tens of milliseconds. Watch before probing so hotplug during a
     // scan is picked up on the next refresh.
-    if (!force && !devices_.empty() && watch_.Unchanged()) return true;
-    watch_.Start("/dev/input");
-    const auto probes = ProbeAllEventDevices(&watch_);
+    if (!force && !devices_.empty() && watch_.Unchanged()) {
+      // sysfs can lag the /dev notification without another directory event.
+      for (auto& dev : devices_) {
+        if (dev.is_gamepad && dev.joypad_index < 0) {
+          PopulateJoystickMaps(dev);
+          if (dev.joypad_index >= 0) devices_changed_ = true;
+        }
+      }
+      return true;
+    }
+    watch_.Start(input_dir_.c_str());
+    const auto probes = ProbeAllEventDevices(input_dir_, &watch_);
     const std::string primary = SelectPrimaryPath(probes);
     for (const auto& probe : probes) {
       if (probe.is_gamepad) {
         desired.insert(probe.path);
       }
     }
-    if (desired.empty() && !primary.empty()) {
+    if (!allow_empty_ && desired.empty() && !primary.empty()) {
       desired.insert(primary);
     }
     const std::string keyboard = SelectBestKeyboardPath(probes, {});
@@ -491,7 +553,10 @@ bool EvdevInput::RefreshDevices(const bool force) {
 
   std::vector<std::string> removed;
   for (const auto& dev : devices_) {
-    if (!desired.count(dev.path) || !std::filesystem::exists(dev.path)) {
+    // A rapid reconnect can reuse the same event name between scans.
+    pollfd status{dev.fd, POLLIN, 0};
+    if (!desired.count(dev.path) || !std::filesystem::exists(dev.path) ||
+        (poll(&status, 1, 0) > 0 && (status.revents & (POLLERR | POLLHUP | POLLNVAL)))) {
       removed.push_back(dev.path);
     }
   }
@@ -502,9 +567,10 @@ bool EvdevInput::RefreshDevices(const bool force) {
     open_paths.insert(dev.path);
     // joydev can publish jsN after the matching evdev node is open. A
     // directory change must refresh that association even if eventN persists.
-    if (dev.is_gamepad && dev.joypad_index < 0) {
+    if (dev.is_gamepad) {
+      const int previous = dev.joypad_index;
       PopulateJoystickMaps(dev);
-      if (dev.joypad_index >= 0) devices_changed_ = true;
+      if (dev.joypad_index != previous) devices_changed_ = true;
     }
   }
   for (const auto& path : desired) {
@@ -747,6 +813,11 @@ std::string EvdevInput::RetroArchBindingForEvent(const Device& dev,
     if (it != dev.js_button_index.end()) {
       return "btn:" + std::to_string(it->second);
     }
+    // TV mode uses udev and can capture before joydev publishes jsN.
+    // This adapter has contiguous buttons 288..297 and only two axes.
+    if (dev.usb_snes_layout && event.code >= BTN_TRIGGER && event.code <= BTN_BASE4) {
+      return "btn:" + std::to_string(event.code - BTN_TRIGGER);
+    }
     return {};
   }
   if (event.type != EV_ABS || event.value == 0) {
@@ -759,11 +830,11 @@ std::string EvdevInput::RetroArchBindingForEvent(const Device& dev,
     return event.value < 0 ? "btn:h0up" : "btn:h0down";
   }
   const auto it = dev.js_axis_index.find(event.code);
-  if (it == dev.js_axis_index.end()) {
-    return {};
-  }
+  const bool xy_fallback = dev.usb_snes_layout && (event.code == ABS_X || event.code == ABS_Y);
+  if (it == dev.js_axis_index.end() && !xy_fallback) return {};
+  const int index = it == dev.js_axis_index.end() ? event.code - ABS_X : it->second;
   return std::string("axis:") + (event.value < 0 ? "-" : "+") +
-         std::to_string(it->second);
+         std::to_string(index);
 }
 
 bool EvdevInput::WaitAndPoll(InputFrame& out, const int timeout_ms) {
@@ -854,7 +925,12 @@ bool EvdevInput::WaitAndPoll(InputFrame& out, const int timeout_ms) {
             }
           }
 
-          if (MapKeyCode(ev.code, button, quit)) {
+          const bool snes_key = devices_[i].usb_snes_layout &&
+              ev.code >= BTN_TRIGGER && ev.code <= BTN_BASE4;
+          if (snes_key) {
+            button = kUsbSnesButtons[ev.code - BTN_TRIGGER];
+          }
+          if (snes_key || MapKeyCode(ev.code, button, quit)) {
             if (ev.value == 0) {
               push_event(button, ev, false, hold_ms);
             }
@@ -885,19 +961,23 @@ bool EvdevInput::WaitAndPoll(InputFrame& out, const int timeout_ms) {
               return;
             }
             int direction = 0;
-            if (ev.value < axis.center - axis.deadzone) {
+            const auto offset = static_cast<std::int64_t>(ev.value) - axis.center;
+            if (offset < -axis.deadzone) {
               direction = -1;
-            } else if (ev.value > axis.center + axis.deadzone) {
+            } else if (offset > axis.deadzone) {
               direction = 1;
             }
             if (direction == axis.last_dir) {
               return;
             }
             axis.last_dir = direction;
-            if (direction < 0) {
-              push_event(negative, ev, true, 0);
-            } else if (direction > 0) {
-              push_event(positive, ev, true, 0);
+            if (direction != 0) {
+              // Shell actions and RetroArch capture both expect signed values.
+              // On 0..255 pads raw zero is fully left/up, not a release.
+              auto centered = ev;
+              centered.value = static_cast<int>(std::clamp<std::int64_t>(
+                  offset, std::numeric_limits<int>::min(), std::numeric_limits<int>::max()));
+              push_event(direction < 0 ? negative : positive, centered, true, 0);
             }
           };
           auto process_trigger_axis = [&](Device::AxisState& axis,
@@ -928,11 +1008,13 @@ bool EvdevInput::WaitAndPoll(InputFrame& out, const int timeout_ms) {
               push_event(Button::Down, ev, true, 0);
             }
           } else if (ev.code == ABS_X) {
-            process_directional_axis(devices_[i].abs_x, Button::LeftStickLeft,
-                                     Button::LeftStickRight);
+            process_directional_axis(devices_[i].abs_x,
+                                     devices_[i].directions_on_xy ? Button::Left : Button::LeftStickLeft,
+                                     devices_[i].directions_on_xy ? Button::Right : Button::LeftStickRight);
           } else if (ev.code == ABS_Y) {
-            process_directional_axis(devices_[i].abs_y, Button::LeftStickUp,
-                                     Button::LeftStickDown);
+            process_directional_axis(devices_[i].abs_y,
+                                     devices_[i].directions_on_xy ? Button::Up : Button::LeftStickUp,
+                                     devices_[i].directions_on_xy ? Button::Down : Button::LeftStickDown);
           } else if (ev.code == ABS_RX) {
             process_directional_axis(devices_[i].abs_rx, Button::RightStickLeft,
                                      Button::RightStickRight);
@@ -1045,6 +1127,8 @@ std::vector<EvdevDeviceInfo> EvdevInput::ConnectedDevices() const {
         .is_gamepad = dev.is_gamepad,
         .is_keyboard = dev.is_keyboard,
         .joypad_index = dev.joypad_index,
+        .directions_on_xy = dev.directions_on_xy,
+        .usb_snes_layout = dev.usb_snes_layout,
     });
   }
   return out;

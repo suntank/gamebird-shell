@@ -121,6 +121,31 @@ std::string BuildRetroArchInputConfig(
   return out.str();
 }
 
+std::string MergeRetroArchTvInputConfig(std::istream& tv_input, const std::string& generated) {
+  // RetroArch 1.20 reads the first occurrence of a key within one file.
+  // Remove only replaced defaults so a partial remap keeps its fallback chord.
+  auto key = [](const std::string& line) -> std::string {
+    const auto first = line.find_first_not_of(" \t");
+    if (first == std::string::npos || line[first] == '#') return {};
+    const auto equal = line.find('=', first);
+    if (equal == std::string::npos || equal == first) return {};
+    return line.substr(first, line.find_last_not_of(" \t", equal - 1) - first + 1);
+  };
+  std::set<std::string> live_keys;
+  std::istringstream live(generated);
+  std::string line;
+  while (std::getline(live, line)) {
+    const auto field = key(line);
+    if (!field.empty()) live_keys.insert(field);
+  }
+  std::ostringstream merged;
+  while (std::getline(tv_input, line)) {
+    if (!live_keys.contains(key(line))) merged << line << '\n';
+  }
+  merged << generated;
+  return merged.str();
+}
+
 bool WriteRetroArchInputConfig(
     const std::string& path,
     const std::string& device_name,

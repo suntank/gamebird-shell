@@ -1,5 +1,6 @@
 #pragma once
 
+#include <iosfwd>
 #include <string>
 #include <utility>
 #include <vector>
@@ -17,6 +18,9 @@ std::string BuildRetroArchInputConfig(
     const std::string& device_name,
     const std::vector<std::pair<std::string, std::string>>& bindings,
     const std::vector<int>& active_joypad_indices);
+
+// Retain TV driver, audio and fallback settings unless a live binding replaces them.
+std::string MergeRetroArchTvInputConfig(std::istream& tv_input, const std::string& generated);
 
 bool WriteRetroArchInputConfig(
     const std::string& path,

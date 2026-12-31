@@ -95,6 +95,55 @@ int main() {
          "fill with first unused pad index");
   Expect(!Contains(live_config, "input_player3_joypad_index = \"3\""),
          "remove duplicate live pad indices");
+
+  // RetroArch keeps the first occurrence in an appended file. A USB pad can
+  // have different Start and Select indices from the Game Bird's buttons.
+  const std::string tv_defaults =
+      "input_driver = \"udev\"\ninput_joypad_driver = \"udev\"\n"
+      "audio_device = \"hdmi:CARD=vc4hdmi,DEV=0\"\n"
+      "input_device_p1 = \"0\"\n"
+      "  input_player1_joypad_index\t= \"0\"\n"
+      "# input_exit_emulator_btn = example\n"
+      "input_enable_hotkey_btn = \"6\"\n"
+      "input_exit_emulator_btn=\"7\"";
+  auto tv_config = [&](const std::string& generated) {
+    std::istringstream defaults(tv_defaults);
+    const auto merged = gb::core::MergeRetroArchTvInputConfig(defaults, generated);
+    std::istringstream fields(merged);
+    std::set<std::string> seen;
+    for (std::string line; std::getline(fields, line);) {
+      const auto first = line.find_first_not_of(" \t");
+      if (first == std::string::npos || line[first] == '#') continue;
+      const auto key = line.substr(first, line.find_first_of(" \t=", first) - first);
+      Expect(seen.insert(key).second, "one effective TV setting for " + key);
+    }
+    Expect(Contains(merged, "input_driver = \"udev\"\ninput_joypad_driver = \"udev\"") &&
+               Contains(merged, "audio_device = \"hdmi:CARD=vc4hdmi,DEV=0\"") &&
+               Contains(merged, "input_device_p1 = \"0\"") &&
+               Contains(merged, "# input_exit_emulator_btn = example"),
+           "keep TV drivers, HDMI audio, unrelated fields and comments");
+    return merged;
+  };
+  const auto usb = tv_config(gb::core::BuildRetroArchInputConfig(
+      "USB SNES", {{"left", "axis:-0"}, {"right", "axis:+0"}, {"up", "axis:-1"},
+                   {"down", "axis:+1"}, {"select", "btn:8"}, {"start", "btn:9"}}, 0));
+  Expect(Contains(usb, "input_player1_joypad_index = \"0\"") &&
+             Contains(usb, "input_player1_left_axis = \"-0\"") &&
+             Contains(usb, "input_player1_up_axis = \"-1\"") &&
+             Contains(usb, "input_enable_hotkey_btn = \"8\"") &&
+             Contains(usb, "input_exit_emulator_btn = \"9\""),
+         "use SNES axis bindings and the remapped exit chord on the first udev pad");
+  const auto partial = tv_config(gb::core::BuildRetroArchInputConfig(
+      "Second pad", {{"start", "btn:10"}}, 1));
+  Expect(Contains(partial, "input_player1_joypad_index = \"1\"") &&
+             Contains(partial, "input_enable_hotkey_btn = \"6\"") &&
+             Contains(partial, "input_exit_emulator_btn = \"10\""),
+         "a partial mapping retains only the missing TV fallback");
+  const auto fallback = tv_config(gb::core::BuildRetroArchInputConfig("", {}));
+  Expect(Contains(fallback, "input_player1_joypad_index = \"0\"") &&
+             Contains(fallback, "input_enable_hotkey_btn = \"6\"") &&
+             Contains(fallback, "input_exit_emulator_btn=\"7\"\n"),
+         "an unconfigured pad keeps both TV hotkeys");
   std::error_code ec;
   std::filesystem::remove_all(dir, ec);
 

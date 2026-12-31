@@ -70,6 +70,23 @@ Press **Select** to return to Input Setup, then **B** to return to Tools.
 **Tools → Bluetooth Pads** switches Bluetooth controller input between
 **AUTO** and **OFF**.
 
+### TV mode and USB controllers
+
+Connect HDMI at a menu with the TV on the correct input. The shell waits
+for the display to be ready before switching. If you connect or disconnect
+HDMI during a game, the switch waits until you return to the shell. The
+handheld buttons turn off in TV mode. You can plug in a USB pad before or
+after connecting HDMI. The controller reminder disappears when the shell
+detects a controller or after three seconds.
+
+For a USB SNES-style pad, open **Tools → Input Setup** with that pad.
+Press and release **A**, then tap the four directions and eight buttons
+as prompted. After **A** and **B**, hold a button for one second and
+release to skip an optional control. Hold a button for three seconds and
+release to cancel. The shell saves the layout after the last step and
+uses it for that controller in RetroArch. Use **Y** in Input Setup to
+check the layout.
+
 ### First-time setup
 
 On the first Game Bird boot, choose **Get started** or press **B** to skip.

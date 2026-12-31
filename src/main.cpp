@@ -13,6 +13,7 @@
 #include <optional>
 #include <set>
 #include <sstream>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -76,6 +77,8 @@ struct Args {
   bool battery_disabled = false;
   std::string fbdev = "/dev/fb1";
   std::string input_evdev = "auto";
+  // Volatile handoff created by the mode manager before the shell starts.
+  std::string active_input_path = "/run/gamebird-retroarch-input.cfg";
   bool tv_mode = false;
   int scale = 3;
 };
@@ -538,6 +541,9 @@ struct LibraryState : WifiState {
   std::uint64_t ignore_input_until_ms = 0;
 
   bool input_capture_active = false;
+  bool input_capture_compact = false;
+  std::string input_capture_path;
+  std::string last_input_path;
   int input_capture_step = 0;
   bool input_capture_arming = false;
   gb::platform::Button input_capture_arm_button = gb::platform::Button::A;
@@ -836,6 +842,8 @@ int FindBestProfileIndex(const std::vector<InputProfile>& profiles,
         profiles[i].vendor == vendor && profiles[i].product == product) {
       return static_cast<int>(i);
     }
+    // Different USB devices often report the same generic product name.
+    if (profiles[i].has_id && bus_type && (vendor || product)) continue;
     if (!profiles[i].device_match_lower.empty() &&
         lower.find(profiles[i].device_match_lower) != std::string::npos &&
         profiles[i].device_match_lower.size() > best_name_len) {
@@ -848,7 +856,9 @@ int FindBestProfileIndex(const std::vector<InputProfile>& profiles,
 
 int FindKeycodeFallbackProfileIndex(const std::vector<InputProfile>& profiles,
                                     const gb::platform::InputEvent& ev) {
-  if (ev.raw_code == 0) {
+  // Legacy keyboard layouts may span multiple event nodes. Gamepad
+  // buttons must stay with their own profile, even on identical codes.
+  if (ev.raw_type != EV_KEY || ev.raw_code == 0 || ev.raw_code >= BTN_MISC) {
     return -1;
   }
   int vendor_match_idx = -1;
@@ -917,7 +927,7 @@ gb::platform::Button ApplyInputMapping(const LibraryState& lib,
   const auto& profile = lib.input_profiles[static_cast<std::size_t>(use_idx)];
   const bool keyboard_like_event = (ev.is_keyboard || !ev.mapped_button) && ev.raw_code > 0;
   const bool has_explicit_keycode_map = !profile.keycode_to_target.empty();
-  if (ev.raw_code > 0) {
+  if (ev.raw_type == EV_KEY && ev.raw_code > 0) {
     const auto it = profile.keycode_to_target.find(ev.raw_code);
     if (it != profile.keycode_to_target.end()) {
       if (out_debug != nullptr) {
@@ -1020,43 +1030,6 @@ void RemoveInputProfile(LibraryState& lib,
       lib.input_profiles.end());
 }
 
-std::string ProfilePreview(const LibraryState& lib,
-                           const std::string& device_name,
-                           const std::uint16_t bus_type,
-                           const std::uint16_t vendor,
-                           const std::uint16_t product) {
-  const int profile_idx =
-      FindBestProfileIndex(lib.input_profiles, device_name, bus_type, vendor, product);
-  if (profile_idx < 0) {
-    return "No remap profile";
-  }
-
-  const auto& map = lib.input_profiles[static_cast<std::size_t>(profile_idx)].source_to_target;
-  const auto key_count =
-      lib.input_profiles[static_cast<std::size_t>(profile_idx)].keycode_to_target.size();
-  const auto ra_count = static_cast<int>(std::count_if(
-      lib.input_profiles[static_cast<std::size_t>(profile_idx)]
-          .retroarch_bindings.begin(),
-      lib.input_profiles[static_cast<std::size_t>(profile_idx)]
-          .retroarch_bindings.end(),
-      [](const std::string& value) { return !value.empty(); }));
-  std::string out = "A<-";
-  out += ButtonName(map[ButtonIndex(gb::platform::Button::A)]);
-  out += " B<-";
-  out += ButtonName(map[ButtonIndex(gb::platform::Button::B)]);
-  out += " X<-";
-  out += ButtonName(map[ButtonIndex(gb::platform::Button::X)]);
-  out += " Y<-";
-  out += ButtonName(map[ButtonIndex(gb::platform::Button::Y)]);
-  if (key_count > 0) {
-    out += " K:";
-    out += std::to_string(key_count);
-  }
-  out += " RA:";
-  out += std::to_string(ra_count);
-  return out;
-}
-
 constexpr std::array<gb::platform::Button, kButtonCount> kRemapCaptureOrder = {
     gb::platform::Button::Up,     gb::platform::Button::Down,
     gb::platform::Button::Left,   gb::platform::Button::Right,
@@ -1076,6 +1049,21 @@ constexpr std::array<gb::platform::Button, kButtonCount> kRemapCaptureOrder = {
     gb::platform::Button::RightStickLeft,
     gb::platform::Button::RightStickRight,
 };
+
+// Digital USB pads with X/Y as their only D-pad have no sticks to map.
+constexpr std::array<gb::platform::Button, 12> kDigitalPadCaptureOrder = {
+    gb::platform::Button::Up, gb::platform::Button::Down,
+    gb::platform::Button::Left, gb::platform::Button::Right,
+    gb::platform::Button::A, gb::platform::Button::B,
+    gb::platform::Button::X, gb::platform::Button::Y,
+    gb::platform::Button::L, gb::platform::Button::R,
+    gb::platform::Button::Start, gb::platform::Button::Select,
+};
+
+std::span<const gb::platform::Button> CaptureOrder(const LibraryState& lib) {
+  if (lib.input_capture_compact) return kDigitalPadCaptureOrder;
+  return kRemapCaptureOrder;
+}
 
 constexpr std::uint64_t kRemapArmDelayMs = 250;
 
@@ -1713,13 +1701,6 @@ std::string RetroArchInputConfigPath(const Args& args) {
   return (parent / "retroarch-input-gamebird.cfg").string();
 }
 
-std::string RetroArchActiveInputConfigPath() {
-  // tv-mode-manager.sh creates this volatile config before gbshell starts.
-  // It is the saved GamePi13 mapping in handheld mode and a clean external-pad
-  // config in TV mode, so a disconnected HAT can never pin player one.
-  return "/run/gamebird-retroarch-input.cfg";
-}
-
 bool WriteRuntimeTextFile(const std::string& path,
                           const std::string& contents,
                           std::string& error) {
@@ -1858,12 +1839,17 @@ ActiveRetroArchInput SelectRetroArchInput(const LibraryState& lib, RetroArchInpu
       ? std::string_view(lib.menu_game.system_id) : std::string_view{};
   std::vector<const gb::platform::EvdevDeviceInfo*> active_devices;
   for (const auto& device : lib.input_devices) {
-    if (!device.is_gamepad || device.joypad_index < 0 ||
+    if (!device.is_gamepad || (!lib.tv_mode && device.joypad_index < 0) ||
         (lib.tv_mode && device.name == "GameBird Controls") ||
         (!lib.settings.enable_bluetooth_gamepads && device.is_bluetooth)) {
       continue;
     }
     active_devices.push_back(&device);
+  }
+  // TV uses RetroArch's udev driver. A single pad is always port 0,
+  // even when gpio-keys occupied js0 at the time it was plugged in.
+  if (lib.tv_mode && active_devices.size() > 1) {
+    std::erase_if(active_devices, [](const auto* d) { return d->joypad_index < 0; });
   }
   // gpio-keys can appear before joydev publishes js0. Only use the
   // handheld's default slot if no other pad could be assigned to it.
@@ -1911,7 +1897,8 @@ ActiveRetroArchInput SelectRetroArchInput(const LibraryState& lib, RetroArchInpu
 
   input.indices.reserve(active_devices.size());
   for (const auto* device : active_devices) {
-    input.indices.push_back(std::max(0, device->joypad_index));
+    input.indices.push_back(lib.tv_mode && active_devices.size() == 1
+                                ? 0 : std::max(0, device->joypad_index));
   }
 
   int profile_idx = -1;
@@ -1923,6 +1910,22 @@ ActiveRetroArchInput SelectRetroArchInput(const LibraryState& lib, RetroArchInpu
                                        primary.product);
   }
   const auto* profile = profile_idx >= 0 ? &lib.input_profiles[profile_idx] : nullptr;
+  InputProfile snes;
+  if (lib.tv_mode && !active_devices.empty() && active_devices.front()->usb_snes_layout) {
+    using gb::platform::Button;
+    if (profile) snes = *profile;
+    const auto assign = [&](Button button, const std::string& binding) {
+      auto& selected = snes.retroarch_bindings[ButtonIndex(button)];
+      if (selected.empty()) selected = binding;
+    };
+    assign(Button::Up, "axis:-1");
+    assign(Button::Down, "axis:+1");
+    assign(Button::Left, "axis:-0");
+    assign(Button::Right, "axis:+0");
+    for (std::size_t i = 0; i < gb::platform::kUsbSnesButtons.size(); ++i)
+      assign(gb::platform::kUsbSnesButtons[i], "btn:" + std::to_string(i));
+    profile = &snes;
+  }
   if (system == "psx" && input.device_name == "GameBird Controls") {
     const char* digital = std::getenv("GAMEBIRD_PSX_DIGITAL");
     input.psx_pad = digital && std::string_view(digital) == "1" ? PsxPad::Digital : PsxPad::DualShock;
@@ -1950,10 +1953,8 @@ bool WriteActiveRetroArchInputConfig(const Args& args,
       error = "failed to read TV input config: " + tv_path.string();
       return false;
     }
-    std::ostringstream combined;
-    combined << tv_input.rdbuf() << '\n' << generated;
-    return WriteRuntimeTextFile(RetroArchActiveInputConfigPath(), combined.str(),
-                                error);
+    return WriteRuntimeTextFile(args.active_input_path,
+                                gb::core::MergeRetroArchTvInputConfig(tv_input, generated), error);
   }
 
   if (use == RetroArchInputUse::SaveProfile) {
@@ -1962,7 +1963,7 @@ bool WriteActiveRetroArchInputConfig(const Args& args,
       return false;
     }
   }
-  return WriteRuntimeTextFile(RetroArchActiveInputConfigPath(), generated, error);
+  return WriteRuntimeTextFile(args.active_input_path, generated, error);
 }
 
 bool SaveInputSettings(const Args& args, LibraryState& lib, std::string& status) {
@@ -4508,6 +4509,9 @@ void HandleButton(gb::platform::Button button,
         lib.input_capture_arm_raw_code = lib.last_input_raw_code;
         lib.input_capture_arm_until_ms = gb::core::NowMs() + kRemapArmDelayMs;
         lib.input_capture_device = lib.last_input_device;
+        lib.input_capture_path = lib.last_input_path;
+        lib.input_capture_compact = std::any_of(lib.input_devices.begin(), lib.input_devices.end(),
+            [&](const auto& d) { return d.path == lib.input_capture_path && d.directions_on_xy; });
         lib.input_capture_bus_type = lib.last_input_bus_type;
         lib.input_capture_vendor = lib.last_input_vendor;
         lib.input_capture_product = lib.last_input_product;
@@ -4519,7 +4523,7 @@ void HandleButton(gb::platform::Button button,
                                        lib.input_capture_map,
                                        lib.input_capture_keycode_map,
                                        lib.input_capture_retroarch_bindings);
-        lib.status = "Release start button...";
+        lib.status = "Release the button";
         ui.needs_redraw = true;
         return;
       }
@@ -4527,6 +4531,7 @@ void HandleButton(gb::platform::Button button,
         if (lib.last_input_device.empty()) {
           lib.status = "No active input device";
         } else {
+          lib.input_capture_device.clear();
           RemoveInputProfile(lib, lib.last_input_device, lib.last_input_bus_type,
                              lib.last_input_vendor, lib.last_input_product,
                              lib.last_input_has_id);
@@ -5146,19 +5151,27 @@ void UpdateBatteryHud(gb::platform::Ina219Battery* battery,
   }
 }
 
-void UpdateTvModeState(gb::ui::UIState& state, LibraryState& lib) {
+void UpdateTvModeState(gb::ui::UIState& state, LibraryState& lib,
+                       std::uint64_t now = gb::core::NowMs()) {
   if (!lib.tv_mode) {
     return;
   }
   const bool external_controller = std::any_of(
       lib.input_devices.begin(), lib.input_devices.end(),
-      [](const gb::platform::EvdevDeviceInfo& device) {
-        const bool external_bus = device.bus == "usb" || device.is_bluetooth;
+      [&](const gb::platform::EvdevDeviceInfo& device) {
+        const bool external_bus = device.bus == "usb" || device.bus_type == BUS_USB ||
+            (device.is_bluetooth && lib.settings.enable_bluetooth_gamepads);
         return external_bus && device.name != "GameBird Controls" &&
                (device.is_gamepad || device.is_keyboard);
       });
   if (external_controller != lib.tv_external_controller) {
     lib.tv_external_controller = external_controller;
+    lib.tv_mode_notice_until_ms = external_controller ? 0 : now + 3000;
+    state.needs_redraw = true;
+  }
+  // Force one final paint even on an otherwise idle, motionless menu.
+  if (lib.tv_mode_notice_until_ms && now >= lib.tv_mode_notice_until_ms) {
+    lib.tv_mode_notice_until_ms = 0;
     state.needs_redraw = true;
   }
 }
@@ -5166,23 +5179,12 @@ void UpdateTvModeState(gb::ui::UIState& state, LibraryState& lib) {
 void DrawTvModeOverlay(gb::render::Surface240& surface,
                        const gb::render::Theme& theme,
                        const LibraryState& lib) {
-  if (!lib.tv_mode) {
-    return;
-  }
-  const auto now = gb::core::NowMs();
-  const bool announce = now < lib.tv_mode_notice_until_ms;
-  if (!announce && lib.tv_external_controller) {
-    return;
-  }
-
-  surface.FillRect(20, 84, 200, lib.tv_external_controller ? 46 : 68, theme.bg);
-  surface.StrokeRect(20, 84, 200, lib.tv_external_controller ? 46 : 68,
-                     theme.accent);
-  gb::ui::widgets::DrawText(surface, 56, 96, "TV MODE ENABLED", theme.text, 1);
-  if (!lib.tv_external_controller) {
-    gb::ui::widgets::DrawText(surface, 31, 112, "PLEASE PLUG IN AN EXTERNAL", theme.text, 1);
-    gb::ui::widgets::DrawText(surface, 56, 126, "USB CONTROLLER", theme.text, 1);
-  }
+  if (!lib.tv_mode || lib.tv_external_controller || lib.input_capture_active ||
+      gb::core::NowMs() >= lib.tv_mode_notice_until_ms) return;
+  surface.FillRect(10, 80, 220, 54, theme.bg);
+  surface.StrokeRect(10, 80, 220, 54, theme.accent);
+  gb::ui::widgets::DrawText(surface, 24, 93, "TV MODE", theme.accent, 1);
+  gb::ui::widgets::DrawText(surface, 24, 111, "Connect a USB controller", theme.text, 1);
 }
 
 void DrawUpdateNotice(gb::render::Surface240& surface,
@@ -5454,69 +5456,32 @@ void DrawScreen(gb::render::Surface240& surface,
       break;
     }
     case gb::ui::Screen::InputSetup: {
+      using gb::ui::widgets::DrawText;
       gb::ui::widgets::DrawMenuFrame(surface, theme, "INPUT SETUP");
-      gb::ui::widgets::DrawText(
-          surface, 16, 34,
-          lib.last_input_device.empty() ? "device: (none)"
-                                        : ("device: " + lib.last_input_device),
-          theme.text_dim, 1);
-      gb::ui::widgets::DrawText(surface, 16, 48,
-                                "last: " + lib.last_input_summary, theme.text_dim,
-                                1);
-      gb::ui::widgets::DrawText(
-          surface, 16, 64,
-          ProfilePreview(lib, lib.last_input_device, lib.last_input_bus_type,
-                         lib.last_input_vendor, lib.last_input_product),
-          theme.text_dim, 1);
-
-      const int bt_count = static_cast<int>(std::count_if(
-          lib.input_devices.begin(), lib.input_devices.end(),
-          [](const gb::platform::EvdevDeviceInfo& d) {
-            return d.is_bluetooth && d.is_gamepad;
-          }));
-      gb::ui::widgets::DrawText(surface, 16, 80,
-                                "BT pads: " + std::to_string(bt_count), theme.text,
-                                1);
-
+      const auto& device = lib.input_capture_active ? lib.input_capture_device : lib.last_input_device;
+      DrawText(surface, 16, 36, device.empty() ? "Press a controller button"
+          : Ellipsize(Trim(device), 32), theme.text, 1);
       if (lib.input_capture_active) {
-        const int step = std::clamp(lib.input_capture_step, 0,
-                                    static_cast<int>(kRemapCaptureOrder.size()) - 1);
-        gb::ui::widgets::DrawText(
-            surface, 16, 106,
-            "Remap step " + std::to_string(lib.input_capture_step + 1) + "/" +
-                std::to_string(kRemapCaptureOrder.size()),
-            theme.text, 1);
-        gb::ui::widgets::DrawText(
-            surface, 16, 120,
-            std::string("Press: ") + ButtonName(kRemapCaptureOrder[step]),
-            theme.text, 1);
-        gb::ui::widgets::DrawText(surface, 16, 134,
-                                  "Hold 1s to skip opt", theme.text_dim, 1);
-        gb::ui::widgets::DrawText(surface, 16, 146,
-                                  "B:cancel capture", theme.text_dim, 1);
+        const auto order = CaptureOrder(lib);
+        const int step = std::clamp(lib.input_capture_step, 0, static_cast<int>(order.size()) - 1);
+        DrawText(surface, 16, 59, "Button " + std::to_string(step + 1) + " of " +
+                 std::to_string(order.size()), theme.text_dim, 1);
+        DrawText(surface, 16, 88, std::string("Press ") + ButtonName(order[step]), theme.accent, 2);
+        DrawText(surface, 16, 125, step < 6 ? "Tap each control once" : "Hold 1s to skip a button",
+                 theme.text, 1);
+        DrawText(surface, 16, 143, "Saves when complete", theme.text_dim, 1);
       } else {
-        gb::ui::widgets::DrawText(surface, 16, 106,
-                                  "A:start remap wizard", theme.text, 1);
-        gb::ui::widgets::DrawText(surface, 16, 120,
-                                  "Auto-save on complete", theme.text, 1);
-        gb::ui::widgets::DrawText(surface, 16, 134,
-                                  "X:clear profile", theme.text, 1);
-        gb::ui::widgets::DrawText(surface, 16, 146,
-                                  "Y:live input test", theme.text_dim, 1);
+        const auto profile = FindBestProfileIndex(lib.input_profiles, lib.last_input_device,
+            lib.last_input_bus_type, lib.last_input_vendor, lib.last_input_product);
+        DrawText(surface, 16, 52, profile < 0 ? "Default controls" : "Saved controls", theme.text_dim, 1);
+        DrawText(surface, 16, 82, "A  Set up this controller", theme.accent, 1);
+        DrawText(surface, 16, 101, "Y  Test buttons", theme.text, 1);
+        DrawText(surface, 16, 120, "X  Clear saved controls", theme.text, 1);
+        DrawText(surface, 16, 151, "Press A on the pad to map", theme.text_dim, 1);
       }
-
-      if (!lib.input_debug_line1.empty()) {
-        gb::ui::widgets::DrawText(surface, 16, 160, lib.input_debug_line1, theme.text_dim,
-                                  1);
-      }
-      if (!lib.input_debug_line2.empty()) {
-        gb::ui::widgets::DrawText(surface, 16, 172, lib.input_debug_line2, theme.text_dim,
-                                  1);
-      }
-      if (!lib.status.empty()) {
-        gb::ui::widgets::DrawText(surface, 16, 188, lib.status, theme.text_dim, 1);
-      }
-      gb::ui::widgets::DrawMenuFooter(surface, theme, "B:BACK  SELECT:HOME");
+      DrawText(surface, 16, 185, Ellipsize(lib.status, 32), theme.text, 1);
+      gb::ui::widgets::DrawMenuFooter(surface, theme, lib.input_capture_active
+          ? "HOLD 3S TO CANCEL" : "B:BACK  SELECT:SYSTEMS");
       break;
     }
     case gb::ui::Screen::InputTest: {
@@ -5530,10 +5495,10 @@ void DrawScreen(gb::render::Surface240& surface,
                                 "Last: " + Ellipsize(lib.input_test_last, 24),
                                 theme.text, 1);
       for (std::size_t i = 0; i < kButtonCount; ++i) {
-        const int column = static_cast<int>(i / 6);
-        const int row = static_cast<int>(i % 6);
+        const int column = static_cast<int>(i / 9);
+        const int row = static_cast<int>(i % 9);
         const int x = 12 + column * 76;
-        const int y = 66 + row * 20;
+        const int y = 66 + row * 13;
         const std::string label =
             std::string(lib.input_test_seen[i] ? "[X] " : "[ ] ") +
             ButtonName(kButtonOrder[i]);
@@ -5620,7 +5585,7 @@ int LaunchRetroArchMenu(const Args& args, std::string& status) {
   const std::string append_cfg = RetroArchAppendConfigPath(args);
   if (!append_cfg.empty() && std::filesystem::exists(append_cfg)) {
     launch_argv.push_back("--appendconfig");
-    const std::string input_cfg = RetroArchActiveInputConfigPath();
+    const std::string input_cfg = args.active_input_path;
     launch_argv.push_back(
         std::filesystem::exists(input_cfg) ? append_cfg + "|" + input_cfg : append_cfg);
   } else {
@@ -5653,115 +5618,78 @@ bool HandleCaptureInputEvent(const gb::platform::InputEvent& ev,
     return false;
   }
 
+  const auto order = CaptureOrder(lib);
+  const bool is_key = ev.raw_type == EV_KEY && ev.device_path.starts_with("/dev/input/event");
+  const bool escape = is_key && ev.raw_code == KEY_ESC;
+  if (escape && ev.raw_value != 0) return true;
   if (lib.input_capture_device.empty()) {
     lib.input_capture_device = ev.device_name;
+    lib.input_capture_path = ev.device_path;
     lib.input_capture_bus_type = ev.bus_type;
     lib.input_capture_vendor = ev.vendor;
     lib.input_capture_product = ev.product;
-    lib.input_capture_has_id =
-        (ev.bus_type != 0 || ev.vendor != 0 || ev.product != 0);
+    lib.input_capture_has_id = ev.bus_type || ev.vendor || ev.product;
   }
-  if (lib.input_capture_device != ev.device_name) {
-    lib.status = "Use device: " + lib.input_capture_device;
+  const bool same_device = lib.input_capture_device == ev.device_name &&
+      (lib.input_capture_path.empty() || lib.input_capture_path == ev.device_path);
+  if (escape || (same_device && is_key && ev.raw_value == 0 && ev.hold_ms >= 3000)) {
+    lib.input_capture_active = lib.input_capture_arming = false;
+    lib.status = "Remap canceled";
     state.needs_redraw = true;
     return true;
   }
-
+  if (!same_device) {
+    lib.status = "Use the selected controller";
+    state.needs_redraw = true;
+    return true;
+  }
   if (lib.input_capture_arming) {
-    const auto now = gb::core::NowMs();
-    if (now < lib.input_capture_arm_until_ms) {
-      return true;
-    }
-    bool is_arm_input = (ev.button == lib.input_capture_arm_button);
-    if (lib.input_capture_arm_raw_type != 0 && lib.input_capture_arm_raw_code != 0) {
-      is_arm_input = (ev.raw_type == lib.input_capture_arm_raw_type &&
-                      ev.raw_code == lib.input_capture_arm_raw_code);
-    }
-    if (is_arm_input) {
-      if (ev.raw_value <= 0) {
+    const bool arm_input = lib.input_capture_arm_raw_type
+        ? ev.raw_type == lib.input_capture_arm_raw_type && ev.raw_code == lib.input_capture_arm_raw_code
+        : ev.button == lib.input_capture_arm_button;
+    if (is_key && arm_input) {
+      if (ev.raw_value == 0) {
         lib.input_capture_arming = false;
-        lib.status = std::string("Remap ") + ButtonName(kRemapCaptureOrder[0]);
+        lib.status.clear();
         state.needs_redraw = true;
       }
       return true;
     }
+    if (gb::core::NowMs() < lib.input_capture_arm_until_ms) return true;
     lib.input_capture_arming = false;
-    lib.status = std::string("Remap ") + ButtonName(kRemapCaptureOrder[0]);
-    state.needs_redraw = true;
   }
 
-  const bool is_evdev_key =
-      (ev.device_path.find("/dev/input/event") == 0 && ev.raw_type == 1);
-  if (is_evdev_key && ev.raw_value > 0) {
-    // Wait for release so we can detect hold-to-skip.
-    return true;
-  }
-
-  if (lib.input_capture_step < 0 ||
-      lib.input_capture_step >= static_cast<int>(kRemapCaptureOrder.size())) {
-    lib.input_capture_active = false;
-    lib.input_capture_arming = false;
+  // Keys map on release, so optional controls can be skipped with a hold.
+  if (is_key && ev.raw_value != 0) return true;
+  const auto step = static_cast<std::size_t>(lib.input_capture_step);
+  if (step >= order.size()) {
+    lib.input_capture_active = lib.input_capture_arming = false;
     state.needs_redraw = true;
     return true;
   }
-
-  constexpr int kMandatoryRemapCount = 6;
-  constexpr int kSkipHoldMs = 900;
-
-  if (is_evdev_key && ev.raw_value == 0 &&
-      lib.input_capture_step >= kMandatoryRemapCount &&
-      ev.hold_ms >= kSkipHoldMs) {
-    const auto skipped =
-        kRemapCaptureOrder[static_cast<std::size_t>(lib.input_capture_step)];
-    ++lib.input_capture_step;
-    state.needs_redraw = true;
-    if (lib.input_capture_step >= static_cast<int>(kRemapCaptureOrder.size())) {
-      lib.input_capture_active = false;
-      lib.input_capture_arming = false;
-      if (PersistCaptureProfile(args, lib, lib.status)) {
-        lib.status = "Remap saved";
-      }
-      return true;
+  const auto target = order[step];
+  const bool skip = is_key && step >= 6 && ev.hold_ms >= 900;
+  if (!skip) {
+    // Several distinct joystick buttons map to the same generic face button.
+    // Capture them by their exact kernel codes. ABS codes use another namespace.
+    if (is_key && ev.raw_code && (ev.is_keyboard || !ev.mapped_button ||
+          (ev.raw_code >= BTN_MISC && (ev.bus_type == BUS_USB || ev.is_bluetooth)))) {
+      lib.input_capture_keycode_map[ev.raw_code] = target;
+    } else {
+      if (!ev.mapped_button) return true;
+      lib.input_capture_map[ButtonIndex(ev.button)] = target;
     }
-    lib.status = std::string("Skipped ") + ButtonName(skipped) + ", now remap " +
-                 ButtonName(kRemapCaptureOrder[static_cast<std::size_t>(
-                     lib.input_capture_step)]);
-    return true;
-  }
-
-  const auto target = kRemapCaptureOrder[static_cast<std::size_t>(lib.input_capture_step)];
-  if (ev.raw_code > 0 && (ev.is_keyboard || !ev.mapped_button)) {
-    if (ev.raw_code == kLinuxKeyEsc) {
-      lib.status = "ESC reserved; choose another key";
-      state.needs_redraw = true;
-      return true;
-    }
-    lib.input_capture_keycode_map[ev.raw_code] = target;
-  } else {
-    if (!ev.mapped_button) {
-      return true;
-    }
-    lib.input_capture_map[ButtonIndex(ev.button)] = target;
-  }
-  if (!ev.retroarch_binding.empty()) {
-    lib.input_capture_retroarch_bindings[ButtonIndex(target)] =
-        ev.retroarch_binding;
+    if (!ev.retroarch_binding.empty())
+      lib.input_capture_retroarch_bindings[ButtonIndex(target)] = ev.retroarch_binding;
   }
   ++lib.input_capture_step;
-  PersistCaptureProfile(args, lib, lib.status);
   state.needs_redraw = true;
-
-  if (lib.input_capture_step >= static_cast<int>(kRemapCaptureOrder.size())) {
-    lib.input_capture_active = false;
-    lib.input_capture_arming = false;
-    if (PersistCaptureProfile(args, lib, lib.status)) {
-      lib.status = "Remap saved";
-    }
-    return true;
+  lib.status = skip ? std::string("Skipped ") + ButtonName(target) : "";
+  // Never persist an incomplete layout if the owner cancels or unplugs.
+  if (static_cast<std::size_t>(lib.input_capture_step) == order.size()) {
+    lib.input_capture_active = lib.input_capture_arming = false;
+    if (PersistCaptureProfile(args, lib, lib.status)) lib.status = "Remap saved";
   }
-
-  lib.status = std::string("Remap ") +
-               ButtonName(kRemapCaptureOrder[static_cast<std::size_t>(lib.input_capture_step)]);
   return true;
 }
 
@@ -6016,7 +5944,14 @@ int RunUiLoop(const std::function<bool(gb::platform::InputFrame&, int)>& poll_in
     }
 
     if (frame.devices_changed) {
-      lib.status = "Input devices: " + std::to_string(lib.input_devices.size());
+      if (lib.input_capture_active && !lib.input_capture_path.empty() &&
+          std::none_of(lib.input_devices.begin(), lib.input_devices.end(),
+              [&](const auto& d) { return d.path == lib.input_capture_path; })) {
+        lib.input_capture_active = lib.input_capture_arming = false;
+        lib.status = "Disconnected. Remap canceled";
+      } else {
+        lib.status = "Input devices: " + std::to_string(lib.input_devices.size());
+      }
       state.needs_redraw = true;
     }
 
@@ -6054,6 +5989,13 @@ int RunUiLoop(const std::function<bool(gb::platform::InputFrame&, int)>& poll_in
           continue;
         }
 
+        if (!lib.settings.enable_bluetooth_gamepads && ev.is_bluetooth) continue;
+        if (lib.tv_mode && lib.tv_mode_notice_until_ms &&
+            (ev.raw_type != EV_KEY || ev.raw_value == 1)) {
+          lib.tv_mode_notice_until_ms = 0;
+          state.needs_redraw = true;
+        }
+
         // Handle typing before key codes reach diagnostics or menu mappings.
         if (state.screen == gb::ui::Screen::NetworkAccess && lib.network_access.HandleKeyboard(ev)) {
           state.needs_redraw = true;
@@ -6061,6 +6003,7 @@ int RunUiLoop(const std::function<bool(gb::platform::InputFrame&, int)>& poll_in
         }
 
         lib.last_input_device = ev.device_name.empty() ? "unknown" : ev.device_name;
+        lib.last_input_path = ev.device_path;
         lib.last_input_bus_type = ev.bus_type;
         lib.last_input_vendor = ev.vendor;
         lib.last_input_product = ev.product;
@@ -6075,10 +6018,6 @@ int RunUiLoop(const std::function<bool(gb::platform::InputFrame&, int)>& poll_in
         lib.last_input_ms = gb::core::NowMs();
 
         if (HandleCaptureInputEvent(ev, state, lib, args)) {
-          continue;
-        }
-
-        if (!lib.settings.enable_bluetooth_gamepads && ev.is_bluetooth) {
           continue;
         }
 
@@ -6471,7 +6410,7 @@ int RunFbdev(const Args& args, gb::db::Database& db, LibraryState& lib) {
   }
 
   gb::platform::EvdevInput input;
-  if (!input.Init(args.input_evdev)) {
+  if (!input.Init(args.input_evdev, true, lib.tv_mode)) {
     presenter.Shutdown();
     return 1;
   }

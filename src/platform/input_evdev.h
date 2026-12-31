@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <linux/input.h>
@@ -13,6 +14,12 @@
 #include "platform/input_watch.h"
 
 namespace gb::platform {
+
+// Joystick order for the ten-button 081f:e401 variant. The same
+// defaults drive both the shell and RetroArch until the owner remaps it.
+inline constexpr std::array<Button, 10> kUsbSnesButtons{
+    Button::X, Button::A, Button::B, Button::Y, Button::L,
+    Button::R, Button::L2, Button::R2, Button::Select, Button::Start};
 
 struct EvdevDeviceInfo {
   std::string path;
@@ -25,14 +32,18 @@ struct EvdevDeviceInfo {
   bool is_gamepad = false;
   bool is_keyboard = false;
   int joypad_index = -1;
+  bool directions_on_xy = false;
+  bool usb_snes_layout = false;
 };
 
 class EvdevInput {
  public:
   EvdevInput() = default;
+  EvdevInput(std::string input_dir, std::string sys_input_dir)
+      : input_dir_(std::move(input_dir)), sys_input_dir_(std::move(sys_input_dir)) {}
   ~EvdevInput();
 
-  bool Init(const std::string& device_path, bool grab_input = true);
+  bool Init(const std::string& device_path, bool grab_input = true, bool allow_empty = false);
   bool WaitAndPoll(InputFrame& out, int timeout_ms);
   void Shutdown();
   void ReleaseDeviceGrabs();
@@ -69,6 +80,8 @@ class EvdevInput {
     bool is_keyboard = false;
     bool grabbed = false;
     int joypad_index = -1;
+    bool directions_on_xy = false;
+    bool usb_snes_layout = false;
     std::array<std::uint64_t, KEY_MAX + 1> key_down_ms {};
     AxisState abs_x;
     AxisState abs_y;
@@ -92,10 +105,13 @@ class EvdevInput {
                                        const input_event& event) const;
 
   InputWatch watch_;
+  std::string input_dir_ = "/dev/input";
+  std::string sys_input_dir_ = "/sys/class/input";
   std::vector<Device> devices_;
   std::string device_path_;
   std::string requested_path_;
   bool auto_mode_ = false;
+  bool allow_empty_ = false;
   bool grab_input_ = true;
   bool devices_changed_ = false;
   std::uint64_t last_refresh_ms_ = 0;

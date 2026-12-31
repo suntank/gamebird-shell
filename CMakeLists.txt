@@ -230,6 +230,11 @@ if(BUILD_TESTING)
   target_compile_options(ui_state_test PRIVATE -Wall -Wextra -Wpedantic)
   add_test(NAME ui_state_test COMMAND ui_state_test)
 
+  add_executable(evdev_input_test tests/evdev_input_test.cpp src/core/logging.cpp src/core/time.cpp)
+  target_include_directories(evdev_input_test PRIVATE src)
+  target_compile_options(evdev_input_test PRIVATE -Wall -Wextra -Wpedantic)
+  add_test(NAME evdev_input_test COMMAND evdev_input_test)
+
   # Device-only integration probe. It is intentionally not registered with
   # CTest because creating a temporary uinput device requires root on Linux.
   add_executable(evdev_hotplug_integration
