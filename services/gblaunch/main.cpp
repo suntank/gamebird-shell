@@ -1,7 +1,9 @@
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <set>
 #include <string>
 #include <string_view>
@@ -14,6 +16,10 @@
 #include "platform/proc.h"
 
 namespace {
+
+constexpr char kPsxMotion[] = "/usr/local/lib/gamebird/gamebird_psx_motion.so";
+constexpr char kPsxProfile[] = "/home/gamebird/gamebird-shell/config/retroarch-psx.cfg";
+constexpr char kPsxOptions[] = "/home/gamebird/gamebird-shell/config/retroarch-pcsx-rearmed-options.cfg";
 
 struct Args {
   std::string db_path = "./data/catalog.db";
@@ -122,6 +128,48 @@ std::int64_t NowUnixSeconds() {
 
 std::string BaseName(const std::string& path) {
   return path.empty() ? std::string() : std::filesystem::path(path).filename().string();
+}
+
+// The stock PCSX profile uses a 64 ms buffer. Adaptive skipping can raise
+// the requested latency to 128 ms. Preserve the shared profile for HDMI.
+bool UsePsxMotion(const gb::core::EffectiveLaunch& launch) {
+  if (launch.info.system_id != "psx" || launch.info.launch_type != "retroarch" ||
+      launch.effective_core != "/home/gamebird/.config/retroarch/cores/pcsx_rearmed_libretro.so" ||
+      launch.argv.empty() || (launch.argv.front() != "retroarch" && launch.argv.front() != "/usr/bin/retroarch") ||
+      std::find(launch.append_configs.begin(), launch.append_configs.end(), kPsxProfile) == launch.append_configs.end() ||
+      launch.environment.contains("LD_PRELOAD") || std::getenv("LD_PRELOAD")) return false;
+  std::error_code ec;
+  return !std::filesystem::exists("/run/gamebird-tv-mode", ec) && !ec &&
+         std::filesystem::is_regular_file(kPsxMotion, ec) && std::filesystem::file_size(kPsxMotion, ec) > 0 &&
+         !ec && std::ifstream(kPsxMotion) && std::ifstream(kPsxOptions);
+}
+
+bool PreparePsxMotion(const std::filesystem::path& session, std::vector<std::string>& argv) {
+  // Both files live in the private Continue staging directory. RetroArch can
+  // rewrite the copy on exit without changing any saved core preferences.
+  const auto options = session / "pcsx-options.cfg";
+  const auto profile = session / "pcsx-handheld.cfg";
+  std::ifstream source(kPsxOptions);
+  std::ofstream copy(options);
+  std::string line;
+  while (std::getline(source, line)) {
+    const auto key = line.substr(0, line.find('='));
+    const auto start = key.find_first_not_of(" \t");
+    if (start != std::string::npos &&
+        key.substr(start, key.find_last_not_of(" \t") - start + 1) == "pcsx_rearmed_frameskip_type") continue;
+    copy << line << '\n';
+  }
+  copy << "pcsx_rearmed_frameskip_type = \"disabled\"\n";
+  copy.close();
+  if (!source.eof() || source.bad() || !copy) return false;
+  std::ofstream file(profile);
+  file << "core_options_path = " << std::quoted(options.string()) << '\n'
+       << "global_core_options = \"true\"\ngame_specific_options = \"false\"\n"
+       << "config_save_on_exit = \"false\"\n";
+  file.close();
+  if (!file) return false;
+  gb::core::AppendRetroArchConfig(argv, profile.string());
+  return true;
 }
 
 std::string JoinConfigNames(const gb::core::EffectiveLaunch& launch) {
@@ -340,6 +388,9 @@ int main(int argc, char** argv) {
   }
 
   if (args.dry_run) {
+    if (UsePsxMotion(effective)) {
+      gb::core::Log(gb::core::LogLevel::Info, "PS1 handheld motion, frame skip disabled");
+    }
     std::string joined;
     for (size_t i = 0; i < cmd_argv.size(); ++i) {
       if (i > 0) {
@@ -360,6 +411,10 @@ int main(int argc, char** argv) {
   process.working_directory = effective.working_directory;
   process.log_path = effective.log_path;
   process.environment = effective.environment;
+  if (UsePsxMotion(effective) &&
+      PreparePsxMotion(session.AutoStatePath().parent_path(), cmd_argv)) {
+    process.environment["LD_PRELOAD"] = kPsxMotion;
+  }
   if (!process.working_directory.empty()) {
     try {
       std::filesystem::create_directories(process.environment.at("GAMEBIRD_SAVE_DIR"));

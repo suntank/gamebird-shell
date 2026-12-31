@@ -47,7 +47,7 @@ class CheckKitImage(unittest.TestCase):
         (self.root / "etc/shadow").write_text("root:*:0:0:99999:7:::\ngamebird:!:0:0:99999:7:::\n")
         for name in ("mupen64plus_libretro.so", "mupen64plus_gbfast_libretro.so", "gamebird_n64_spi.so",
                      "mgba_libretro.so", "quicknes_libretro.so", "clownmdemu_libretro.so",
-                     "pcsx_rearmed_libretro.so", "mupen64plus_next_libretro.so"):
+                     "pcsx_rearmed_libretro.so", "mupen64plus_next_libretro.so", "mednafen_supafaust_libretro.so"):
             (self.cores / name).write_bytes(ARMHF)
         snes = "usr/lib/arm-linux-gnueabihf/libretro/bsnes_mercury_performance_libretro.so"
         (self.root / snes).parent.mkdir(parents=True)
@@ -57,11 +57,16 @@ class CheckKitImage(unittest.TestCase):
         licenses.mkdir()
         (licenses / "core-binaries.sha256").write_text("".join(
             f"{digest}  retroarch/config/cores/{p.name}\n" for p in self.cores.iterdir()))
-        (licenses / "protected-cores.sha256").write_text(f"{digest}  {snes}\n")
+        motion = "usr/local/lib/gamebird/gamebird_psx_motion.so"
+        (self.root / motion).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / motion).write_bytes(ARMHF)
+        (licenses / "protected-cores.sha256").write_text(f"{digest}  {snes}\n{digest}  {motion}\n")
         source = self.shell / "third-party-source/bsnes-mercury"
         source.mkdir(parents=True)
         (source / "bsnes-mercury-gamebird.tar.xz").write_text("fixture")
         (source.parent / "cartridge-cores.tar.xz").write_text("fixture")
+        (source.parent / "supafaust").mkdir()
+        (source.parent / "supafaust/supafaust-642d1d1.tar.gz").write_text("fixture")
         (licenses / "cartridge").mkdir()
         for notice in ("README.md", "AGPL-3", "GPL-2", "LGPL-2.1", "MPL-2.0", "inih.txt"):
             (licenses / "cartridge" / notice).write_text("fixture")
@@ -235,6 +240,9 @@ class CheckKitImage(unittest.TestCase):
         (self.cores / "gamebird_n64_spi.so").unlink()
         (self.cores / "mupen64plus_next_libretro.so").unlink()
         (self.cores / "mgba_libretro.so").unlink()
+        (self.root / "usr/local/lib/gamebird/gamebird_psx_motion.so").unlink()
+        (self.shell / "third-party-source/supafaust/supafaust-642d1d1.tar.gz").unlink()
+        (self.shell / "config/retroarch-snes-options.cfg").unlink()
         (self.shell / "config/retroarch-genesis.cfg").unlink()
         (self.shell / "third-party-source/cartridge-cores.tar.xz").unlink()
         (self.shell / "data/backup.zip").touch()
@@ -247,7 +255,8 @@ class CheckKitImage(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         for expected in ("Incorrect registry paths", "Incorrect library link", "main.py", "ref_gl1.so",
                          "executable permission", "backup, log or save", "ROMs or BIOS", "gamebird_n64_spi.so",
-                         "mupen64plus_next", "gbc.json", "retroarch-genesis.cfg", "cartridge core source", "loose game files or backups", "protected-cores.sha256",
+                         "mupen64plus_next", "gamebird_psx_motion.so", "Supafaust core source",
+                         "retroarch-snes-options.cfg", "gbc.json", "retroarch-genesis.cfg", "cartridge core source", "loose game files or backups", "protected-cores.sha256",
                          "source archive includes firmware"):
             self.assertIn(expected, result.stdout, result.stdout + result.stderr)
 
@@ -346,7 +355,7 @@ class CheckKitImage(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         for message in ("nest/games", "/gamebird-shell/roms", "/home/gamebird/gamebird-shell/roms",
                         "retroarch/saves", "gamebird-update/work", "gamebird_n64_spi.so",
-                        "bsnes_mercury_performance", "launch_overrides", ".gbgame", "Nest registrations",
+                        "mednafen_supafaust", "launch_overrides", ".gbgame", "Nest registrations",
                         "/data/continue", "/gamebird-shell/apps"):
             self.assertIn(message, result.stdout, result.stdout + result.stderr)
 

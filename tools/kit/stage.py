@@ -71,12 +71,14 @@ def protected(work, arm, dest):
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO).decode().strip()
     if commit.encode() not in (arm / "gbshell").read_bytes():
         raise ValueError("Shell must carry the current base revision")
-    for name in FILES:
+    motion = "gamebird_psx_motion.so"
+    for name in (*FILES, motion):
         contents = (arm / name).read_bytes()
         if (contents[:6] != b"\x7fELF\x01\x01" or contents[18:20] != b"\x28\x00"
                 or not int.from_bytes(contents[36:40], "little") & 0x400):
             raise ValueError(f"{name} is not ARMhf")
-        install(arm / name, build / name, 0o755)
+        target = root / "usr/local/lib/gamebird" if name == motion else build
+        install(arm / name, target / name, 0o755)
     image = REPO / "assets/boot/splash.rgb565"
     install(image, shell / "assets/boot/splash.rgb565")
     stage_console_art(REPO / "assets/system-art", shell)

@@ -12,7 +12,7 @@ shell_dir=/home/gamebird/gamebird-shell
 work_dir="$state_dir/work"
 lower_root=/media/root-ro
 kit_profile=/etc/gamebird/kit
-# Version 1 supports the theme-free UI, bsnes and automatic N64 profiles.
+# Version 1 supports the theme-free UI and automatic N64 profiles.
 kit_profile_version=1
 repo_slug=suntank/gamebird-shell
 api_url="https://api.github.com/repos/$repo_slug/commits/main"
@@ -336,8 +336,16 @@ install_updates() {
       rm -f "$source_dir"/assets/system-art/*.png "$source_dir"/assets/ui/systemback.{png,rgb565}
       if [[ ! -f "$source_dir/scripts/install-setup.py" ]] ||
          ! grep -Fxq "kit_profile_version=$kit_profile_version" "$source_dir/scripts/gamebird-updater.sh" ||
-         ! grep -Fq 'bsnes_mercury_performance_libretro.so' "$source_dir/config/systems.d/snes.json"; then
+         ! grep -Fq -- '-L /home/gamebird/.config/retroarch/cores/mednafen_supafaust_libretro.so ' "$source_dir/config/systems.d/snes.json" ||
+         [[ ! -s "$source_dir/config/retroarch-snes-options.cfg" ]]; then
         write_status "ERROR" 0 "$os_count" 0 0 "Shell release lacks Game Bird kit support"
+        return 1
+      fi
+      # Shell updates supply profiles only. Both SNES cores must already
+      # exist on the persistent volumes before replacing those profiles.
+      if [[ ! -s /data/retroarch/config/cores/mednafen_supafaust_libretro.so ||
+            ! -s "$lower_root/usr/lib/arm-linux-gnueabihf/libretro/bsnes_mercury_performance_libretro.so" ]]; then
+        write_status "ERROR" 0 "$os_count" 0 0 "Install the kit SNES cores before updating"
         return 1
       fi
     fi

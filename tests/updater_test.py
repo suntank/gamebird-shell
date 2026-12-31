@@ -28,7 +28,7 @@ class UpdaterTest(unittest.TestCase):
         script = script.replace("/usr/sbin/overlayroot-chroot", "overlayroot-chroot")
         # Even a regression that continues past a failed build must stay inside
         # the fixture, including when CI runs these tests as root.
-        for path in ("/home/gamebird/gamebird-shell", "/data/gamebird-shell/config",
+        for path in ("/home/gamebird/gamebird-shell", "/data/gamebird-shell/config", "/data/retroarch/config/cores",
                      "/usr/local/lib/gamebird", "/etc/sudoers.d", "/etc/systemd/system",
                      "/etc/gamebird", "/usr/sbin/policy-rc.d"):
             script = script.replace(path, str(self.root / "protected") + path)
@@ -151,6 +151,36 @@ class UpdaterTest(unittest.TestCase):
         self.assertFalse((work / "gamebird-shell.tar.gz").exists())
         self.assertEqual([p.name for p in (work / "source/assets").rglob("*") if p.is_file()],
                          ["splash.png"])
+
+    def test_kit_shell_update_requires_both_snes_cores(self):
+        marker = self.root / "protected/etc/gamebird/kit"
+        marker.parent.mkdir(parents=True)
+        marker.touch()
+        self.prepare_shell_install()
+        work = self.state / "work/source"
+        pending = (self.state / "status").read_bytes()
+        self.mock("tar", f'mkdir -p "{work}"/{{scripts,config}}\n'
+                  f'touch "{work}"/{{CMakeLists.txt,scripts/install-setup.py}}\n'
+                  f'cp "{SOURCE}" "{work}/scripts/gamebird-updater.sh"\n'
+                  f'cp -r "{SOURCE.parents[1]}/config/systems.d" "{work}/config/"\n'
+                  f'cp "{SOURCE.parents[1]}/config/retroarch-snes-options.cfg" "{work}/config/"')
+        self.payload(Path(str(self.root / "lower") + str(self.shell)) / "build")
+        supa = self.root / "protected/data/retroarch/config/cores/mednafen_supafaust_libretro.so"
+        bsnes = self.root / "lower/usr/lib/arm-linux-gnueabihf/libretro/bsnes_mercury_performance_libretro.so"
+        for core in (supa, bsnes):
+            core.parent.mkdir(parents=True)
+            core.write_bytes(b"fixture")
+        for core in (supa, bsnes):
+            core.unlink()
+            result = self.run_updater("install")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("SNES cores", self.status()["message"])
+            self.assertFalse(self.commands.exists())
+            core.write_bytes(b"fixture")
+            (self.state / "status").write_bytes(pending)
+        result = self.run_updater("install")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("reboot", self.commands.read_text())
 
     def test_matching_verified_payload_is_current(self):
         self.payload(self.shell / "build")

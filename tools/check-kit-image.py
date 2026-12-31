@@ -25,8 +25,10 @@ KIT_CORES = {
     **{system: f"{CORES}/{core}_libretro.so" for system, core in CARTRIDGE_CORES.items()},
     "n64": CORES + "/mupen64plus_libretro.so",
     "psx": CORES + "/pcsx_rearmed_libretro.so",
-    "snes": "/usr/lib/arm-linux-gnueabihf/libretro/bsnes_mercury_performance_libretro.so",
+    "snes": CORES + "/mednafen_supafaust_libretro.so",
 }
+BSNES_FALLBACK = "/usr/lib/arm-linux-gnueabihf/libretro/bsnes_mercury_performance_libretro.so"
+PSX_MOTION = "/usr/local/lib/gamebird/gamebird_psx_motion.so"
 N64_EXTRAS = ("mupen64plus_gbfast_libretro.so", "gamebird_n64_spi.so",
               "mupen64plus_next_libretro.so")
 # Game Bird's own services only run after an owner creates a consent marker.
@@ -245,7 +247,7 @@ def check_core_records(root, data, issues):
     names = set(N64_EXTRAS) | {Path(path).name for path in KIT_CORES.values() if path.startswith(CORES + "/")}
     writable = {"/retroarch/config/cores/" + name for name in names}
     for fs, filename, paths in ((data, "core-binaries.sha256", writable),
-                                (root, "protected-cores.sha256", {KIT_CORES["snes"]})):
+                                (root, "protected-cores.sha256", {BSNES_FALLBACK, PSX_MOTION})):
         record = SHELL + "/licenses/" + filename
         if not data.regular(record):
             issues.append(f"Missing core build record {record}")
@@ -257,6 +259,8 @@ def check_core_records(root, data, issues):
         if len(expected) != len(paths) or set(data.read("cat", record).decode().splitlines()) != expected:
             issues.append(f"Emulator binaries do not match {record}")
     sources = SHELL + "/third-party-source"
+    if not data.regular(sources + "/supafaust/supafaust-642d1d1.tar.gz"):
+        issues.append("Missing Supafaust core source")
     if not data.regular(sources + "/cartridge-cores.tar.xz"):
         issues.append("Missing cartridge core source")
     for notice in ("README.md", "AGPL-3", "GPL-2", "LGPL-2.1", "MPL-2.0", "inih.txt"):
@@ -325,6 +329,12 @@ def check_library(root, data, configured, issues, empty_library):
     for name in N64_EXTRAS:
         if not armhf(data, "/retroarch/config/cores/" + name):
             issues.append(f"Missing or invalid ARMhf N64 dependency {name}")
+    for path in (BSNES_FALLBACK, PSX_MOTION):
+        if not armhf(root, path):
+            issues.append(f"Missing or invalid ARMhf emulator dependency {path}")
+    for cfg in ("retroarch-snes.cfg", "retroarch-snes-options.cfg", "retroarch-psx.cfg"):
+        if not data.regular(SHELL + "/config/" + cfg):
+            issues.append("Missing profile " + cfg)
     check_core_records(root, data, issues)
     if data.listing(SHELL + "/data/system-art") is None:
         issues.append("Missing personal system artwork directory")

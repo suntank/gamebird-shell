@@ -47,7 +47,7 @@ class KitAssembly(unittest.TestCase):
             struct.pack_into("<H", elf, 18, 40)
             struct.pack_into("<I", elf, 36, 0x400)
             revision = b"1" * 40
-            for name in STAGE["FILES"]:
+            for name in (*STAGE["FILES"], "gamebird_psx_motion.so"):
                 (arm / name).write_bytes(elf + revision)
             (work / "initwork").mkdir()
             for version in (6, 7, 8):
@@ -58,6 +58,9 @@ class KitAssembly(unittest.TestCase):
                 STAGE["protected"](work, arm, dest)
             root = dest / "root"
             shell = root / STAGE["SHELL"]
+            motion = root / "usr/local/lib/gamebird/gamebird_psx_motion.so"
+            self.assertEqual(motion.read_bytes(), elf + revision)
+            self.assertEqual(motion.stat().st_mode & 0o777, 0o755)
             art = shell / "assets/system-art"
             self.assertEqual({p.name for p in art.iterdir()}, set(icons))
             self.assertEqual((shell / "assets/ui/tweetrix-v2.gbv").read_bytes(), b"GBV2 fixture")
@@ -144,8 +147,38 @@ class KitAssembly(unittest.TestCase):
             STAGE["config"](config)
             self.assertFalse((config / "user_settings.local.json").exists())
             self.assertFalse(json.loads((config / "defaults.pi.json").read_text())["ui"]["show_diagnostics"])
-            self.assertIn("bsnes_mercury_performance", (config / "systems.d/snes.json").read_text())
+            self.assertIn("mednafen_supafaust", (config / "systems.d/snes.json").read_text())
             self.assertNotIn("snes9x", (config / "systems.d/snes.json").read_text().lower())
+
+    def test_snes_default_and_fallback_options(self):
+        def settings(path):
+            lines = [shlex.split(line, comments=True) for line in path.read_text().splitlines()]
+            entries = [row for row in lines if row]
+            result = {key: value for key, _, value in entries}
+            self.assertEqual(len(result), len(entries))
+            return result
+
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "config"
+            STAGE["config"](config)
+            doc = json.loads((config / "systems.d/snes.json").read_text())
+            self.assertEqual(set(doc["rom_extensions"]), {".sfc", ".smc", ".zip", ".7z"})
+            args = shlex.split(doc["launch_template"])
+            self.assertEqual(args[-3:], ["-L", "/home/gamebird/.config/retroarch/cores/"
+                                        "mednafen_supafaust_libretro.so", "{rom_path}"])
+            prefix = "/home/gamebird/gamebird-shell/config/"
+            chain = args[args.index("--appendconfig") + 1].split("|")
+            self.assertEqual(chain, [prefix + "retroarch-gamebird.cfg", prefix + "retroarch-snes.cfg",
+                                     "/run/gamebird-retroarch-input.cfg"])
+            cfg = settings(config / "retroarch-snes.cfg")
+            self.assertEqual(cfg["global_core_options"], "true")
+            self.assertEqual(cfg["game_specific_options"], "false")
+            self.assertEqual(cfg["audio_latency"], "64")
+            self.assertEqual(cfg["audio_resampler_quality"], "0")
+            self.assertEqual(cfg["core_options_path"], prefix + "retroarch-snes-options.cfg")
+            self.assertEqual(settings(config / "retroarch-snes-options.cfg"),
+                             settings(REPO / "tools/emulator-trial/snes/options.cfg") |
+                             settings(config / "retroarch-bsnes-options.cfg"))
 
     def test_control_and_scaling_profiles(self):
         def cfg(path):
