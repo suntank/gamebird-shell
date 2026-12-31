@@ -23,7 +23,7 @@ bash tools/kit/platoon/build-arm.sh
 sha256sum ../quake2
 ```
 
-The trial binary SHA-256 is `4e9b89c3ac6a3a9c90fb2c03783386cf501ae7746eb604ae906b9891ae7e28bb`. To build directly from the pinned upstream revision, start with a clean checkout and apply the three patches in order from its root.
+The trial binary SHA-256 is `bdff72249b3e76eb53ceff227a932c3c32c4b2d5db7cd4b66523786328439d6c`. To build directly from the pinned upstream revision, start with a clean checkout and apply the three patches in order from its root.
 
 ```sh
 patch -F0 -p1 < "$PATCH_DIR/physical-buttons.patch"
@@ -48,8 +48,10 @@ With HDMI connected, check TV audio in the menu and game. Try one tilt,
 neutral, then another tilt with an Xbox or Logitech stick. Connect the two
 081f:e401 SNES adapters alongside those controllers. Both SNES pads should
 use the physical layout above with their own D-pad. Check the outer HUD
-corners in single player and split screen. A 5% inset applies to outer
-edges in TV mode. The sight and split divider stay in place. Recheck the
+corners in single player and split screen. Menus and the single-player
+HUD keep their 5% outer inset. At 640×480, split-screen gameplay leaves
+24 pixels along the TV sides and 6 pixels beside a vertical divider.
+The sight and split divider stay in place. Recheck the
 handheld display, sound, and controls at 240×240 with HDMI disconnected.
 
 In each split layout, open Quartermaster, Collection and the pause menu.
@@ -73,3 +75,10 @@ Check a second player's binding and the Tentacles replacement. At the end
 of a round, the winner and countdown should cover the dividers, even with
 the scoreboard button held. Check three players as well as two and four,
 since the empty fourth viewport also shares the result banner.
+
+Try using the claw again during cooldown on both the host and a guest.
+The event should appear below the round timer and above the player name
+and health. Check the longer airborne warning with one survivor left.
+The directions and warning should wrap separately. Check both sides of
+Player 3's view for clipping, then try a field radio and check that a
+pilot's fuel timer stays beside the name and clear of event text.
