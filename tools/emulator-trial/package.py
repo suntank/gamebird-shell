@@ -45,6 +45,7 @@ executable(kit / "display", (display + 'app=$1\nshift\nexec "$app" --presenter f
 for name, source in [("baseline", build / "arm-a/gbshell"), ("candidate", build / "arm-b/gbshell"),
                      ("gblaunch", build / "arm-b/gblaunch"), ("run-core", trial / "run-core"),
                      ("measure.so", build / "measure/measure.so"),
+                     ("prefer.so", build / "measure/prefer.so"),
                      ("bsnes_mercury_performance_libretro.so",
                       build / "snes/corrected/bsnes_mercury_performance_libretro.so"),
                      ("mednafen_supafaust_libretro.so", build / "snes/mednafen_supafaust_libretro.so")]:
@@ -82,7 +83,7 @@ source.mkdir()
 for name in ["bsnes-mercury-gamebird.tar.xz", "supafaust-642d1d1.tar.gz", "upstream/COPYING", "upstream/libretro.h"]:
     shutil.copyfile(build / "snes" / name, source / Path(name).name)
 for name in ["snes/build-supafaust.sh", "snes/README.md", "snes/BSNES.md", "snes/build-bsnes.sh", "snes/bsnes-header.patch",
-             "measure/measure.c", "measure/build.sh", "measure/README.md", "measure/BASELINE.md",
+             "measure/measure.c", "measure/prefer.c", "measure/build.sh", "measure/README.md", "measure/BASELINE.md",
              "session.patch", "build.sh", "package.py"]:
     (source / name).parent.mkdir(exist_ok=True)
     shutil.copy(trial / name, source / name)
@@ -99,7 +100,7 @@ manifest = {str(f.relative_to(dest)): digest(f) for f in dest.rglob("*") if f.is
 manual = (trial / "README.md").read_text().replace("(measure/README.md)", "(source/measure/README.md)")
 (out / "README.md").write_text(manual)
 for name in ["measure/test.sh", "measure/fixture.c", "measure/summary.py", "snes/make-probe.py",
-             "snes/test-snes.c", "snes/options.cfg", "build-menu-test.py", "menu-test.cpp", "test-archives.py"]:
+             "snes/test-snes.c", "snes/options.cfg", "build-menu-test.py", "menu-test.cpp", "test-archives.py", "test-motion.py"]:
     shutil.copy(trial / name, source / name)
 shutil.copyfile(build / "measure/libretro-common/include/libretro.h", source / "measure/libretro.h")
 for name in ["launch.py", "install.py", "report.py", "run-core", "README.md"]:

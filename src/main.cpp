@@ -1786,18 +1786,42 @@ std::vector<std::pair<std::string, std::string>> RetroArchBindings(
   std::array<std::string, kButtonCount> mapped{};
   if (profile) mapped = profile->retroarch_bindings;
   if ((system_id == "n64" || system_id == "psx") && device_name == "GameBird Controls") {
-    // The GamePi13 has only digital directions. Mirror them onto the stick
-    // for this launch, falling back to the linuxraw autoconfig button IDs.
+    // The GamePi13 has only digital directions. Use the saved physical
+    // bindings or the linuxraw autoconfig button IDs for this launch.
     using gb::platform::Button;
-    auto mirror = [&](Button direction, Button stick, const char* fallback) {
-      auto& target = mapped[ButtonIndex(stick)];
-      const auto& source = mapped[ButtonIndex(direction)];
-      if (target.empty()) target = source.empty() ? fallback : source;
+    struct Direction {
+      Button pad;
+      Button stick;
+      const char* fallback;
     };
-    mirror(Button::Up, Button::LeftStickUp, "btn:8");
-    mirror(Button::Down, Button::LeftStickDown, "btn:9");
-    mirror(Button::Left, Button::LeftStickLeft, "btn:10");
-    mirror(Button::Right, Button::LeftStickRight, "btn:11");
+    constexpr Direction directions[] = {
+        {Button::Up, Button::LeftStickUp, "btn:8"},
+        {Button::Down, Button::LeftStickDown, "btn:9"},
+        {Button::Left, Button::LeftStickLeft, "btn:10"},
+        {Button::Right, Button::LeftStickRight, "btn:11"},
+    };
+    const char* digital = system_id == "n64" ? std::getenv("GAMEBIRD_N64_DIGITAL") : nullptr;
+    if (!digital || std::string_view(digital) != "1") {
+      for (const auto& dir : directions) {
+        auto& target = mapped[ButtonIndex(dir.stick)];
+        const auto& source = mapped[ButtonIndex(dir.pad)];
+        if (target.empty()) target = source.empty() ? dir.fallback : source;
+      }
+      if (system_id == "n64") {
+        // Mupen treats the D-pad as separate actions. Suppress only buttons
+        // already driving the stick, including flipped or swapped directions.
+        for (const auto& dir : directions) {
+          auto& source = mapped[ButtonIndex(dir.pad)];
+          const auto& binding = source.empty() ? dir.fallback : source;
+          for (const auto& other : directions) {
+            if (mapped[ButtonIndex(other.stick)] == binding) {
+              source = "btn:12";
+              break;
+            }
+          }
+        }
+      }
+    }
     if (system_id == "n64") {
       // Mupen maps RetroPad L2 to Z. A saved Z assignment takes priority.
       // "nul" falls back to AutoConfig's R on RetroArch 1.20, firing both

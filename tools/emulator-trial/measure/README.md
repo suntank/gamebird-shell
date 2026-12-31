@@ -9,13 +9,16 @@ This observes a single PS1 or SNES core in an isolated trial process on RC6. No 
 Run these commands from a private scratch directory. Set `MEASURE` to this source directory and `INC` to the directory containing `libretro.h` in the RC6 RetroArch 1.20 source archive (`libretro-common/include`).
 
 ```sh
-"$MEASURE/build.sh" "$INC" ./measure.so
+"$MEASURE/build.sh" "$INC" ./measure.so ./prefer.so
+python3 -B "$MEASURE/../test-motion.py"
 "$MEASURE/test.sh" "$INC"
 CC=arm-linux-gnueabihf-gcc QEMU=/path/to/qemu-arm RUNTIME=/path/to/armhf-sysroot \
   "$MEASURE/test.sh" "$INC"
 ```
 
 The default compiler for the library is `arm-linux-gnueabihf-gcc`. Tests build their own copy with the host compiler unless overridden. For QEMU, use the target dynamic loader, libc and OpenSSL 3 with dependencies in `$RUNTIME/lib`. Tests create a private subdirectory. They exercise concurrent presentation, changing frame rates, deliberate gaps and duplicate frames, short audio returns, distinct simulated underrun indications and recovery failures, log validation, untouched existing files and symlinks, plus normal and fallback shutdown. Host sensors are suppressed by `GB_MEASURE_OFFLINE=1` in the tests.
+
+The build produces two probes. `measure.so` forwards every callback. The launcher selects `prefer.so` only for Test C with PCSX-ReARMed on the internal panel. This variant forwards each non-null picture immediately and one in twelve consecutive null repeat requests, so duplicates compete less often for the threaded display queue. Both probes count callbacks before filtering. During still scenes the reduced redraw rate may also affect overlay timers. The audio callback path is identical.
 
 ## Trial contract
 

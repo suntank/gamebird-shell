@@ -12,13 +12,14 @@ flags=(-I"$inc" -Wall -Wextra -Wno-unused-parameter -Werror -O2 "$here/fixture.c
 "$CC" "${flags[@]}" -DFIXTURE_DSO -fPIC -shared -o fixture.so
 "$CC" "${flags[@]}" -L. -l:fixture.so -ldl -pthread -o frontend
 run() {
+    local probe=${probe_name:-measure.so}
     if [[ -n ${QEMU:-} ]]; then
         "$QEMU" -cpu max -L "$RUNTIME" -E LD_LIBRARY_PATH="$PWD:$RUNTIME/lib" \
-            -E GB_MEASURE_OFFLINE=1 -E GB_MEASURE_LOG="$PWD/$1" -E LD_PRELOAD="$PWD/measure.so" \
+            -E GB_MEASURE_OFFLINE=1 -E GB_MEASURE_LOG="$PWD/$1" -E LD_PRELOAD="$PWD/$probe" \
             ./frontend "${@:2}"
     else
         env LD_LIBRARY_PATH="$PWD" GB_MEASURE_OFFLINE=1 GB_MEASURE_LOG="$PWD/$1" \
-            LD_PRELOAD="$PWD/measure.so" ./frontend "${@:2}"
+            LD_PRELOAD="$PWD/$probe" ./frontend "${@:2}"
     fi
 }
 run capture.jsonl
@@ -55,3 +56,13 @@ grep -qx preserve sentinel
 run fallback 60
 python3 "$here/summary.py" fallback --expect-core "$sha" >/dev/null
 echo "PASS interrupted and mismatched log rejection, no overwrite, symlink refusal, destructor fallback"
+run unchanged.jsonl 144 0
+probe_name=prefer.so run handheld.jsonl 144 1
+python3 - <<'PY'
+import json, pathlib
+for name in ("unchanged.jsonl", "handheld.jsonl"):
+    t = json.loads(pathlib.Path(name).read_text().splitlines()[-1])
+    assert t["type"] == "total" and t["picture"] == 61 and t["dupes"] == 83
+    assert t["sample_frames"] == 144 * 9 and t["alsa_frames"] == 144 * 10
+print("PASS both probes preserve audio and counts, only handheld filters repeats and redraws every 12th still")
+PY

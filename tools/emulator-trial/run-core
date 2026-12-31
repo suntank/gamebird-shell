@@ -68,6 +68,9 @@ def run_game(argv, result, record):
             return 1
     if snes or core.name == "pcsx_rearmed_libretro.so":
         env.update(LD_PRELOAD=str(HERE / "measure.so"), GB_MEASURE_LOG=str(result / "trace.jsonl"))
+    if (record["mode"] == "C" and core.name == "pcsx_rearmed_libretro.so" and not record["tv"]):
+        record["prefer_new_pictures"] = True
+        env["LD_PRELOAD"] = str(HERE / "prefer.so")
     # Preserve N64 Fast Mode's own environment. No diagnostic hook in its process.
     flags = Counter()
     cfg = Path(env["HOME"]) / ".config/retroarch/retroarch.cfg"

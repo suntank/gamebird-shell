@@ -365,6 +365,13 @@ static void refresh(const void *data, unsigned w, unsigned h, size_t pitch)
         else ++window.dupes;
         pthread_mutex_unlock(&lock);
     }
+#ifdef GB_PSX_PREFER_NEW_PICTURES
+    // Keep repeats out of the threaded presenter's pending slot during motion.
+    // Still refresh the overlay occasionally when the core sends a long still.
+    static unsigned still;
+    if (!data && ++still < 12) return;
+    still = 0;
+#endif
     video(data, w, h, pitch);
 }
 

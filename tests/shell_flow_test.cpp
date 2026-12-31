@@ -169,6 +169,10 @@ fi
   }
   {
     const std::string pad = "GameBird Controls";
+    const auto* previous_n64_flag = std::getenv("GAMEBIRD_N64_DIGITAL");
+    const std::optional<std::string> previous_n64 = previous_n64_flag
+        ? std::optional<std::string>(previous_n64_flag) : std::nullopt;
+    unsetenv("GAMEBIRD_N64_DIGITAL");
     const auto defaults = gb::core::BuildRetroArchInputConfig(
         pad, RetroArchBindings(nullptr, pad, "n64"));
     Expect(defaults.find("input_player1_l_y_minus_btn = \"8\"") != std::string::npos &&
@@ -176,18 +180,36 @@ fi
            defaults.find("input_player1_l_x_minus_btn = \"10\"") != std::string::npos &&
            defaults.find("input_player1_l_x_plus_btn = \"11\"") != std::string::npos,
            "N64 uses GamePi13 D-pad buttons for the stick without a saved profile");
+    auto stick_only = [](const std::string& cfg) {
+      for (const std::string dir : {"up", "down", "left", "right"}) {
+        if (cfg.find("input_player1_" + dir + "_btn = \"12\"") == std::string::npos) return false;
+      }
+      return true;
+    };
+    Expect(stick_only(defaults), "N64 suppresses autoconfig D-pad duplicates without a profile");
     InputProfile profile;
     profile.retroarch_bindings[ButtonIndex(Button::Up)] = "btn:9";
+    profile.retroarch_bindings[ButtonIndex(Button::Right)] = "btn:11";
     profile.retroarch_bindings[ButtonIndex(Button::LeftStickRight)] = "btn:2";
     const auto custom = gb::core::BuildRetroArchInputConfig(
         pad, RetroArchBindings(&profile, pad, "n64"));
-    Expect(custom.find("input_player1_up_btn = \"9\"") != std::string::npos &&
+    Expect(custom.find("input_player1_up_btn = \"12\"") != std::string::npos &&
            custom.find("input_player1_l_y_minus_btn = \"9\"") != std::string::npos &&
+           custom.find("input_player1_right_btn = \"11\"") != std::string::npos &&
            custom.find("input_player1_l_x_plus_btn = \"2\"") != std::string::npos &&
            custom.find("input_player1_l_x_plus_btn = \"11\"") == std::string::npos,
-           "N64 mirrors remapped directions and keeps explicit stick bindings");
-    Expect(RetroArchBindings(&profile, pad, "snes").size() == 2 &&
-           RetroArchBindings(&profile, pad, "").size() == 2 &&
+           "N64 uses remapped directions and keeps distinct digital and stick bindings");
+    InputProfile inverted;
+    inverted.retroarch_bindings[ButtonIndex(Button::LeftStickUp)] = "btn:9";
+    inverted.retroarch_bindings[ButtonIndex(Button::LeftStickDown)] = "btn:8";
+    const auto flipped = gb::core::BuildRetroArchInputConfig(
+        pad, RetroArchBindings(&inverted, pad, "n64"));
+    Expect(stick_only(flipped) &&
+           flipped.find("input_player1_l_y_minus_btn = \"9\"") != std::string::npos &&
+           flipped.find("input_player1_l_y_plus_btn = \"8\"") != std::string::npos,
+           "an inverted N64 stick suppresses both duplicated D-pad directions");
+    Expect(RetroArchBindings(&profile, pad, "snes").size() == 3 &&
+           RetroArchBindings(&profile, pad, "").size() == 3 &&
            RetroArchBindings(nullptr, "External Pad", "n64").empty(),
            "stick fallback stays out of other systems, saved profiles and external pads");
     Expect(defaults.find("input_player1_l2_btn = \"5\"") != std::string::npos &&
@@ -220,7 +242,8 @@ fi
       return SelectRetroArchInput(handheld, RetroArchInputUse::Game);
     };
     const auto late = config(select_game("n64"));
-    Expect(late.find("input_player1_joypad_index = \"0\"") != std::string::npos &&
+    Expect(stick_only(late) &&
+           late.find("input_player1_joypad_index = \"0\"") != std::string::npos &&
            late.find("input_player1_l_y_minus_btn = \"8\"") != std::string::npos &&
            late.find("input_player1_l_x_plus_btn = \"11\"") != std::string::npos &&
            late.find("input_player1_l2_btn = \"5\"") != std::string::npos,
@@ -238,6 +261,18 @@ fi
            config(dual).find("input_player1_r_btn = \"5\"") != std::string::npos &&
            config(dual).find("input_player1_l2_btn") == std::string::npos,
            "PS1 DualShock mirrors digital directions while preserving both shoulder buttons");
+    setenv("GAMEBIRD_N64_DIGITAL", "1", 1);
+    const auto dpad = config(select_game("n64"));
+    Expect(dpad.find("input_player1_down_btn = \"9\"") != std::string::npos &&
+           dpad.find("input_player1_right_btn = \"11\"") != std::string::npos &&
+           dpad.find("input_player1_l_x_") == std::string::npos &&
+           dpad.find("input_player1_l_y_") == std::string::npos &&
+           dpad.find("input_player1_l2_btn = \"5\"") != std::string::npos &&
+           dpad.find("input_player1_r_btn = \"12\"") != std::string::npos,
+           "N64 digital fallback keeps Z but omits synthetic stick actions");
+    Expect(config(select_game("psx")) == config(dual), "N64 digital fallback leaves PS1 alone");
+    setenv("GAMEBIRD_N64_DIGITAL", "0", 1);
+    Expect(config(select_game("n64")) == late, "N64 digital fallback requires explicit opt-in");
     setenv("GAMEBIRD_PSX_DIGITAL", "1", 1);
     const auto digital = select_game("psx");
     Expect(digital.psx_pad == PsxPad::Digital && config(digital).find("l_y_plus") == std::string::npos &&
@@ -276,6 +311,8 @@ fi
     handheld.tv_mode = true;
     Expect(config(select_game("n64")) == config(active_pad) &&
            select_game("psx").psx_pad == PsxPad::Default, "TV mode keeps external bindings");
+    if (previous_n64) setenv("GAMEBIRD_N64_DIGITAL", previous_n64->c_str(), 1);
+    else unsetenv("GAMEBIRD_N64_DIGITAL");
   }
   {
     const auto wifi = ParseWifiConnection(

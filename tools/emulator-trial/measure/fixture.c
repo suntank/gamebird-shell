@@ -23,6 +23,9 @@ static retro_video_refresh_t refresh;
 static retro_audio_sample_batch_t batch;
 static retro_audio_sample_t sample;
 static unsigned tick;
+static bool motion;
+
+void test_motion(void) { motion = true; }
 
 void retro_set_environment(retro_environment_t f) { env = f; }
 void retro_set_video_refresh(retro_video_refresh_t f) { refresh = f; }
@@ -47,7 +50,8 @@ void retro_run(void)
         assert(env(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &av));
     }
     int16_t pcm[16] = {0};
-    refresh(tick % 4 ? pcm : NULL, 256, 224, 512);
+    bool fresh = motion ? ((tick <= 120 && tick % 2) || tick == 144) : tick % 4 != 0;
+    refresh(fresh ? pcm : NULL, 256, 224, 512);
     assert(batch(pcm, 8) == 7);
     sample(1, 2);
 }
@@ -78,6 +82,7 @@ extern int snd_pcm_wait(void *, int);
 extern long snd_pcm_avail(void *);
 extern int snd_pcm_recover(void *, int, int);
 static unsigned iterations = 120;
+static unsigned submitted, pictures;
 static retro_audio_buffer_status_callback_t on_status;
 
 static bool environment(unsigned cmd, void *data)
@@ -87,7 +92,11 @@ static bool environment(unsigned cmd, void *data)
     return true;
 }
 static void video(const void *p, unsigned w, unsigned h, size_t pitch)
-{ assert(w == 256 && h == 224 && pitch == 512); }
+{
+    assert(w == 256 && h == 224 && pitch == 512);
+    submitted++;
+    pictures += p != NULL;
+}
 static size_t batch(const int16_t *p, size_t n)
 { assert(n == 8 && p); return n - 1; }
 static void sample(int16_t a, int16_t b) { assert(a == 1 && b == 2); }
@@ -114,6 +123,13 @@ int main(int argc, char **argv)
     if (argc > 1) iterations = (unsigned)atoi(argv[1]);
     void *d = dlopen("./fixture.so", RTLD_NOW);
     assert(d);
+    bool motion = argc == 3;
+    bool prefer = motion && atoi(argv[2]) != 0;
+    if (motion) {
+        void (*test_motion)(void) = dlsym(d, "test_motion");
+        assert(test_motion && iterations == 144);
+        test_motion();
+    }
 #define GET(func) __typeof__(&func) func = dlsym(d, #func); assert(func)
     GET(retro_set_environment);
     GET(retro_set_audio_sample);
@@ -139,6 +155,13 @@ int main(int argc, char **argv)
     uint64_t begin = stamp();
     for (unsigned i = 1; i <= iterations; ++i) {
         retro_run();
+        if (motion) {
+            // Sixty alternating fresh/repeat pairs, 23 extra repeats, then motion.
+            unsigned fresh = i <= 120 ? (i + 1) / 2 : 60 + (i == 144);
+            unsigned repeats = (i >= 131) + (i >= 143);
+            assert(pictures == fresh);
+            assert(submitted == (prefer ? fresh + repeats : i));
+        }
         if (i == 1) assert(!pthread_create(&thread, NULL, display, NULL));
         on_status(true, 25, i == 3);
         assert(snd_pcm_writei(&i, NULL, 10) == 10);

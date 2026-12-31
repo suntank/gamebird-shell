@@ -33,7 +33,7 @@ for count, run in enumerate(sorted(root.iterdir(), key=lambda p: p.stat().st_mti
         try:
             meta = json.loads((folder / "launch.json").read_text())
             for k in ("exit_code", "bytes", "zip_candidates", "possible_copier_header", "tv",
-                      "rc6_header_mismatch", "method",
+                      "rc6_header_mismatch", "method", "prefer_new_pictures",
                       "device", "l_x_minus", "l_x_plus", "l_y_minus", "l_y_plus", "r", "l2"):
                 if type(meta.get(k)) in (bool, int):
                     result[k] = meta[k]
