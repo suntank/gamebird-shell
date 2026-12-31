@@ -1295,15 +1295,50 @@ esac
              lib.launch_options_effective_core == "N64 Fast Mode" &&
              lib.launch_options_effective_warning.empty(), "Fast Mode displayed and resumable by default");
       const auto& choices = lib.launch_options_core_paths;
-      Expect(choices.size() > 1 && choices[1] == stock &&
+      Expect(choices.size() >= 3 && choices[1] == stock && choices[2] == fast &&
              std::find(choices.begin(), choices.end(), spi.string()) == choices.end() &&
-             std::find(choices.begin(), choices.end(), fast.string()) == choices.end(),
-             "internal Fast Mode libraries stay out of core choices");
+             std::count(choices.begin(), choices.end(), fast.string()) == 1,
+             "only one N64 profile is offered and no raw SPI library");
       lib.launch_options_core_selected = 1;
       Expect(SaveLaunchOptions(db, lib) && lib.launch_options_effective_core == stock.filename(),
              "stock core can be pinned");
       RefreshGameMenu(db, lib, args);
       Expect(!lib.can_resume, "stock core cannot load Fast Mode saves");
+      // Switch to an unrecognized cartridge and use the actual menu controls.
+      header[16] = 0;
+      std::ofstream(rom, std::ios::binary) << header;
+      auto press = [&](Button b) { HandleButton(b, ui, lib, db, args); };
+      lib.launch_options_selected = 1;
+      press(Button::Right);
+      Expect(LaunchCoreChoiceLabel(lib) == "N64 Fast Mode", "Fast Mode choice has a short label");
+      press(Button::Down); press(Button::Down); press(Button::Down); press(Button::A);
+      Expect(lib.launch_options_effective_core == "N64 Fast Mode" &&
+             lib.launch_options_effective_warning.empty(), "fast applies to an unlisted game");
+      SavePreview(previews, "n64-game-fast", ui, lib);
+      press(Button::Down); press(Button::A);
+      Expect(lib.launch_options_effective_core == stock.filename(), "clear restores automatic selection");
+      lib.systems = {{.id="n64", .name="Nintendo 64"}};
+      lib.system_selected = 0;
+      Expect(OpenLaunchOptionsForSystem(db, ui, lib) && LaunchCoreChoiceLabel(lib) == "AUTO",
+             "system defaults to automatic");
+      press(Button::Down); press(Button::Right); press(Button::Right);
+      press(Button::Down); press(Button::Down); press(Button::Down); press(Button::A);
+      Expect(lib.launch_options_effective_core == "N64 Fast Mode", "system request displayed");
+      SavePreview(previews, "n64-system-fast", ui, lib);
+      OpenGameMenu(db, ui, lib, args, id);
+      Expect(OpenLaunchOptionsForGame(db, ui, lib) &&
+             LaunchCoreChoiceLabel(lib) == "INHERIT (FAST)" &&
+             lib.launch_options_effective_core == "N64 Fast Mode", "game inherits system Fast Mode");
+      press(Button::Down); press(Button::Right);
+      Expect(LaunchCoreChoiceLabel(lib) == "Standard", "game can opt out of system Fast Mode");
+      press(Button::Down); press(Button::Down); press(Button::Down); press(Button::A);
+      Expect(lib.launch_options_effective_core == stock.filename(), "game stock wins over Fast Mode");
+      press(Button::Down); press(Button::A);
+      Expect(lib.launch_options_effective_core == "N64 Fast Mode", "clear restores system Fast Mode");
+      fs::remove(fast);
+      Expect(RefreshEffectiveLaunch(db, lib) && lib.launch_options_effective_core == stock.filename() &&
+             !lib.launch_options_effective_warning.empty(), "missing profile falls back to stock");
+
     } else {
       Expect(false, "N64 profile fixture visible");
     }

@@ -153,9 +153,11 @@ bool SelectN64FastMode(const std::string& db_path, EffectiveLaunch& launch, bool
 
   // Only the original -L template is supported. Preserve explicit overrides.
   auto flag = std::find(launch.argv.begin(), launch.argv.end(), "-L");
-  if (!launch.merged_override.core_path.empty() || flag == launch.argv.end() ||
+  if ((!launch.merged_override.core_path.empty() && !launch.n64_fast_requested) ||
+      flag == launch.argv.end() ||
       std::next(flag) == launch.argv.end() || *std::next(flag) != launch.effective_core) return false;
-  // Default to measured profiles. Preserve the single-ROM and CLI test paths.
+  // Default to measured profiles. A menu choice has the same behavior as --n64-fast.
+  requested = requested || launch.n64_fast_requested;
   const char* selected = std::getenv("GAMEBIRD_N64_FAST_ROM");
   if (!requested && selected && *selected && launch.info.rom_path != selected) return false;
   const auto cartridge = IdentifyCartridge(launch.info.rom_path);

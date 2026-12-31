@@ -2280,11 +2280,21 @@ std::string LaunchCoreChoiceLabel(const LibraryState& lib) {
   if (core.empty()) {
     std::string label =
         (lib.launch_options_scope_type == "game") ? "INHERIT" : "DEFAULT";
+    if (lib.launch_options_system_id == "n64") {
+      if (lib.launch_options_scope_type == "system") return "AUTO";
+      const auto inherited = BaseName(lib.launch_options_default_core);
+      if (inherited == gb::core::kN64FastCore) return "INHERIT (FAST)";
+      if (inherited == "mupen64plus_libretro.so") return "INHERIT";
+    }
     const std::string fallback = BaseName(lib.launch_options_default_core);
     if (!fallback.empty()) {
       label += " (" + fallback + ")";
     }
     return label;
+  }
+  if (lib.launch_options_system_id == "n64") {
+    if (BaseName(core) == gb::core::kN64FastCore) return "N64 Fast Mode";
+    if (BaseName(core) == "mupen64plus_libretro.so") return "Standard";
   }
   return BaseName(core).empty() ? core : BaseName(core);
 }
@@ -2303,12 +2313,19 @@ std::vector<std::string> BuildLaunchOptionsRows(const LibraryState& lib) {
 }
 
 void FillLaunchCoreChoices(LibraryState& lib,
-                           const std::string& default_core,
+                           const std::string& template_core,
                            const std::string& override_core) {
   lib.launch_options_core_paths.clear();
   lib.launch_options_core_paths.push_back({});
-  if (IsInstalledCorePath(default_core)) {
-    AddCoreChoice(lib.launch_options_core_paths, default_core);
+  if (IsInstalledCorePath(template_core)) {
+    AddCoreChoice(lib.launch_options_core_paths, template_core);
+    if (lib.launch_options_system_id == "n64") {
+      const auto profile = gb::core::N64FastProfilePath(template_core);
+      if (IsInstalledCorePath(profile)) AddCoreChoice(lib.launch_options_core_paths, profile);
+    }
+  }
+  if (IsInstalledCorePath(lib.launch_options_default_core)) {
+    AddCoreChoice(lib.launch_options_core_paths, lib.launch_options_default_core);
   }
   for (const auto& core : DiscoverLibretroCores()) {
     if (CoreMatchesSystem(lib.launch_options_system_id, core)) {
@@ -2382,9 +2399,17 @@ bool RefreshEffectiveLaunch(gb::db::Database& db, LibraryState& lib) {
   }
   const bool fast = gb::core::SelectN64FastMode(db.Path(), launch);
   SetEffectiveLaunchDisplay(lib, launch);
-  if (fast) {
+  if (fast || (launch.n64_fast_requested && info.rom_path.empty() &&
+               IsInstalledCorePath(launch.merged_override.core_path))) {
+    lib.launch_options_effective_warning.clear();
     lib.launch_options_effective_core = "N64 Fast Mode";
-    lib.launch_options_effective_source = launch.environment.contains("LD_PRELOAD") ? "SPI" : "GLES2";
+    if (info.rom_path.empty()) {
+      lib.launch_options_effective_source = "system";
+    } else {
+      lib.launch_options_effective_source = launch.environment.contains("LD_PRELOAD") ? "SPI" : "GLES2";
+    }
+  } else if (launch.n64_fast_requested) {
+    lib.launch_options_effective_warning = "Fast unavailable, using stock";
   }
   return true;
 }
@@ -2482,7 +2507,7 @@ bool OpenLaunchOptionsForGame(gb::db::Database& db,
   lib.launch_options_game_id = game.id;
   lib.launch_options_default_core = effective_default_core;
   FillLaunchCoreChoices(
-      lib, lib.launch_options_default_core,
+      lib, launch.system_id == "n64" ? template_core : effective_default_core,
       has_game_override ? game_override.core_path : std::string());
   lib.launch_options_audio_selected =
       FindAudioChoiceIndex(has_game_override ? game_override.audio_latency : 0);
@@ -5322,7 +5347,9 @@ void DrawScreen(gb::render::Surface240& surface,
           1);
       gb::ui::widgets::DrawText(
           surface, 16, 188,
-          "Config: " + Ellipsize(lib.launch_options_effective_config, 25),
+          lib.launch_options_system_id == "n64" && LaunchCoreChoiceLabel(lib) == "N64 Fast Mode"
+              ? "Fast Mode uses separate saves"
+              : "Config: " + Ellipsize(lib.launch_options_effective_config, 25),
           theme.text_dim, 1);
       if (!lib.status.empty()) {
         gb::ui::widgets::DrawText(surface, 16, 200, Ellipsize(lib.status, 31),

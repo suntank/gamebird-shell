@@ -17,9 +17,33 @@ directory. Each profile works independently.
 | Extreme-G | `mupen64plus_gbfast_libretro.so` | GLideN64 GLES2 draw batching and shader prewarming |
 | Super Smash Bros. | `gamebird_n64_spi.so` | [SPI presenter](#smash-on-the-built-in-panel) with the original core |
 
-Other games, archives, unrecognized revisions and missing profiles retain
-the normal configuration. Some audio underruns remain in both tested games.
+Automatic mode keeps the standard emulator for other games, archives and
+unrecognized revisions. Some audio underruns remain in both tested games.
 The standalone candidate is benchmark-only.
+
+## Trying other games
+
+In this review build, open Launch Options for Nintendo 64 or an individual
+game. Select **Core → N64 Fast Mode** and **Save Override**. A game can
+override the system setting with **Standard**. Choose **Auto** at the
+system level or **Inherit** at the game level and save to undo just the core
+selection. Clearing an override also discards its audio and resolution choices.
+
+Fast Mode uses separate saves. Selecting the previous mode restores access to
+its saves. If the selected profile is missing, the standard core runs.
+Game-specific choices take priority over the system. No other system gets
+the N64 option. With a recognized Smash cartridge the launcher keeps its
+original core and SPI presenter. Other titles can try the optimized core and
+per-game shader cache. Only the matching Extreme-G revision uses its special
+triangle batching. Speed, visuals and audio still need checking per game.
+Archives do not expose a raw cartridge header for the Smash safety check.
+Use the original supported raw format or choose Standard for that game.
+
+On the built-in pad, a direction assigned to the left stick no longer also
+presses the corresponding N64 D-pad button. Rear R maps to Z. For D-pad
+titles, starting the shell with `GAMEBIRD_N64_DIGITAL=1` disables automatic
+stick synthesis without removing a custom mapping. External sticks are
+unaffected.
 
 ## Use or undo
 

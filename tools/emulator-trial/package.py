@@ -60,6 +60,8 @@ requirements = {
         "54000ce46dc260cfa05a665829cad123e79a0a21c18dd946b91e6d87fc891c99",
     "/home/gamebird/.config/retroarch/cores/mupen64plus_libretro.so":
         "913668c19115dc9467fe28a79983610688718ae79b9b04daeec061365ef59ca1",
+    "/home/gamebird/.config/retroarch/cores/mupen64plus_gbfast_libretro.so":
+        "a4b9130f320858b3ad05dfb96ba1ac5c6f16d716a2e4a6fb4bda68eb38fd8c1f",
 }
 (kit / "requires.json").write_text(json.dumps(requirements, sort_keys=True, indent=2) + "\n")
 for name in ["defaults.pi.json", "retroarch-tv-input.cfg", "retroarch-gamebird.cfg",

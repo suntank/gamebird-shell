@@ -254,6 +254,12 @@ std::vector<std::string> ExtractAppendConfigs(const std::vector<std::string>& ar
   return out;
 }
 
+std::string N64FastProfilePath(const std::string& template_core) {
+  const std::filesystem::path core(template_core);
+  if (!core.is_absolute() || core.filename() != "mupen64plus_libretro.so") return {};
+  return (core.parent_path() / kN64FastCore).string();
+}
+
 bool ResolveEffectiveLaunch(db::Database& db,
                             const db::LaunchInfo& info,
                             EffectiveLaunch& out,
@@ -338,7 +344,15 @@ bool ResolveEffectiveLaunch(db::Database& db,
         out.core_source = "game override";
       }
     }
-    ApplyCoreOverride(out.argv, out.merged_override.core_path);
+    // Resolve after merging scopes so a game can pin the stock core even if
+    // the system requests Fast Mode. Keep the template for safe fallback.
+    if (info.system_id == "n64" && !out.merged_override.core_path.empty() &&
+        out.merged_override.core_path == N64FastProfilePath(out.template_core)) {
+      out.n64_fast_requested = true;
+      out.core_source = "definition";
+    } else {
+      ApplyCoreOverride(out.argv, out.merged_override.core_path);
+    }
   }
 
   out.effective_core = ExtractRetroArchCore(out.argv);
@@ -389,7 +403,8 @@ std::vector<LaunchIssue> ValidateEffectiveLaunch(const EffectiveLaunch& launch) 
                  "append config is missing: " + config);
       }
     }
-    if (!launch.merged_override.core_path.empty() && !launch.template_core.empty() &&
+    if (!launch.n64_fast_requested && !launch.merged_override.core_path.empty() &&
+        !launch.template_core.empty() &&
         launch.template_core != launch.effective_core) {
       AddIssue(issues, LaunchIssueSeverity::Warning,
                launch.core_source + " replaces system core " +

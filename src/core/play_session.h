@@ -29,8 +29,7 @@ bool HasContinueSave(const std::string& db_path, const EffectiveLaunch& launch,
                      bool backup = false);
 std::filesystem::path PlayResultPath(const std::string& db_path, int game_id);
 
-// Reserved for automatic profiles, never selectable as ordinary libretro cores.
-inline constexpr char kN64FastCore[] = "mupen64plus_gbfast_libretro.so";
+// This presenter is never a selectable libretro core.
 inline constexpr char kN64SpiLibrary[] = "gamebird_n64_spi.so";
 
 // Resolve the cartridge profile before checking the core-specific Continue slot.

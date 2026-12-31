@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -96,6 +97,13 @@ def prepare(mode, run):
     subprocess.run([SHELL / "build/gblibd", "--scan-once", *args, *roots],
                    cwd=SHELL, env=env, check=True, stdout=subprocess.DEVNULL,
                    stderr=subprocess.DEVNULL)
+    if mode == "B" and "n64" in SYSTEMS[mode]:
+        # Only this throwaway catalog requests Fast Mode for unlisted games.
+        core = HOME / ".config/retroarch/cores/mupen64plus_gbfast_libretro.so"
+        with sqlite3.connect((data / "catalog.db").as_uri() + "?mode=rw", uri=True) as db:
+            db.execute("INSERT INTO launch_overrides(scope_type,scope_id,core_path) "
+                       "VALUES ('system','n64',?)", (str(core),))
+        db.close()
     executable = HERE / ("baseline" if mode == "A" else "candidate")
     helper = SHELL / "build/gblaunch" if mode == "A" else HERE / "gblaunch"
     return [HERE / "display", executable, *args, "--settings", cfg / "user_settings.json",

@@ -101,6 +101,31 @@ state.write_text("scratch")
     check(selected="a different ROM")
     check("--n64-fast", fast=True)
     check("--n64-fast", "--resume", fast=True)
+    def override(scope, path):
+        con.execute("INSERT OR REPLACE INTO launch_overrides VALUES (?,?,?,?,?,?)",
+                    (scope, str(rom) if scope == "game" else "n64", str(path), 0, 0, 0))
+        con.commit()
+
+    def clear_overrides():
+        con.execute("DELETE FROM launch_overrides")
+        con.commit()
+
+    override("system", fast)
+    check("--resume", fast=True)
+    override("game", core)
+    check("--n64-fast")
+    override("game", other)
+    count = len(list((root / "continue").glob("*/current.auto")))
+    check(stock=other)
+    assert len(list((root / "continue").glob("*/current.auto"))) == count + 1
+    override("system", other)
+    override("game", fast)
+    check("--resume", fast=True)
+    fast.rename(cores / "offline.so")
+    check()
+    (cores / "offline.so").rename(fast)
+    clear_overrides()
+
     check("--resume")  # stock Continue still works
     check(fast=True, selected=str(rom))
     check("--n64-fast", patched=root / "missing.so")
@@ -111,7 +136,8 @@ state.write_text("scratch")
     patched.write_text("mock")
     check("--n64-fast", fast=True, patched=patched)
     check("--resume", selected=str(rom), fast=True, patched=patched)
-    assert len(list((root / "continue").glob("*/current.auto"))) == 3
+    # Stock, sibling Fast, alternate core and custom test core each have a slot.
+    assert len(list((root / "continue").glob("*/current.auto"))) == 4
     with tempfile.TemporaryDirectory() as tmp:
         library = Path(tmp) / "test.so"
         subprocess.run(["cc", "-shared", "-fPIC", "-x", "c", "-", "-o", library],
@@ -129,6 +155,9 @@ state.write_text("scratch")
         check("--resume", selected=str(rom), fast=True, spi=library, use_spi=True)
         check("--resume")  # stock Continue remains independent
         presenter.write_bytes(library.read_bytes())
+        override("system", fast)
+        check("--resume", fast=True, use_spi=True)  # retain the compatible Smash profile
+        clear_overrides()
         check("--resume", fast=True, use_spi=True)  # automatic SPI profile
         check(selected="a different ROM")
         check("--n64-fast", spi=root / "missing.so")
