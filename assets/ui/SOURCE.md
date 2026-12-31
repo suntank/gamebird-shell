@@ -1,9 +1,8 @@
-# UI background
+# Game Bird menu and boot artwork
 
-`systemback.png` is copied unchanged from the user-supplied Pixel TFT theme's
-`art/systemback.png`. GameBird Shell scales it to fill its 240×240 menus, with
-white labels and blue controls. See [the original theme credits and artwork
-license](../system-art/SOURCE.md) (attribution, share alike, noncommercial use).
+The shell draws its own menu background. See the
+[console artwork notice](../system-art/SOURCE.md) for the separate
+illustrations and historical Pixel TFT attribution.
 
 ## Tweetrix
 
@@ -19,15 +18,13 @@ update the sprite. The header's blink and wing animation use its pixel layout.
 ## Game Bird boot splash
 
 `splash.png` is the original, unchanged artwork supplied by the Game Bird
-project owner for the boot splash. It is separate from the Pixel TFT theme
-wallpaper above; the theme's attribution and licence do not describe this
-image.
+project owner for the boot splash.
 
 `../boot/splash.rgb565` is generated from that PNG by
-`tools/prepare-boot-splash.py`: the complete image is fitted to 240×240 with
+`tools/prepare-boot-splash.py`. The complete image is fitted to 240×240 with
 nearest-neighbour sampling and encoded as row-major, little-endian RGB565.
 The raw asset is committed so the console does not need Pillow or a PNG decoder
-to display it during early boot. Regenerate it from the repository root with:
+to display it during early boot. Run this command from the repository root to regenerate it.
 
 ```sh
 python3 tools/prepare-boot-splash.py assets/ui/splash.png assets/boot/splash.rgb565
@@ -36,14 +33,15 @@ python3 tools/prepare-boot-splash.py assets/ui/splash.png assets/boot/splash.rgb
 Pillow is a developer-only requirement for that command. Add `--check` to
 verify the committed asset without changing it.
 
-## Menu wallpaper cache
+## Optional developer wallpaper
 
-`systemback.rgb565` contains the exact 240×240 pixels produced by the shell's
-PNG decoder for `systemback.png`, with the same artwork credits and license.
-The last four bytes hold a little-endian CRC32 of the PNG followed by those
-pixels. If either file changes, the shell can fall back to decoding the PNG.
+Developers can use a local `assets/ui/systemback.png` to test custom
+wallpapers. The kit excludes both that file and its optional RGB565 cache.
+The cache holds 240×240 pixels followed by a little-endian CRC32 of the PNG
+and pixels. If the checksum fails the shell decodes the PNG.
 
-Regenerate on a little-endian development machine from the checkout root.
+To create a cache for your local PNG, run these commands on a little-endian
+development machine.
 
 ```sh
 cmake --build build --target pack_wallpaper

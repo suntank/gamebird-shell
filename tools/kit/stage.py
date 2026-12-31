@@ -15,6 +15,7 @@ import subprocess
 
 REPO = Path(__file__).resolve().parents[2]
 SHELL = Path("home/gamebird/gamebird-shell")
+ICONS = runpy.run_path(str(REPO / "tools/kit/console_art.py"))["ICONS"]
 FILES = ("gbshell", "gblibd", "gblaunch", "gbhud", "gbsplash")
 SPLASH = runpy.run_path(str(REPO / "scripts/boot-splash-install.py"))
 SETUP = runpy.run_path(str(REPO / "scripts/install-setup.py"))
@@ -35,6 +36,20 @@ def install(src, dest, mode=0o644):
 def manifest(root, paths):
     return "".join(hashlib.sha256((root / p).read_bytes()).hexdigest() + "  " + str(p) + "\n"
                    for p in paths)
+
+
+def stage_console_art(source, shell):
+    # The Apps icon is embedded. Source notices, logo files, the ZIP, and
+    # user overrides do not belong in the protected console illustration set.
+    dest = shell / "assets/system-art"
+    dest.mkdir(parents=True)
+    for name, expected in ICONS.items():
+        icon = source / name
+        if icon.is_symlink() or not icon.is_file():
+            raise ValueError(f"Missing or linked console icon: {icon}")
+        install(icon, dest / name)
+        if hashlib.sha256((dest / name).read_bytes()).hexdigest() != expected:
+            raise ValueError(f"Unexpected console icon digest: {icon}")
 
 
 def config(directory):
@@ -64,6 +79,7 @@ def protected(work, arm, dest):
         install(arm / name, build / name, 0o755)
     image = REPO / "assets/boot/splash.rgb565"
     install(image, shell / "assets/boot/splash.rgb565")
+    stage_console_art(REPO / "assets/system-art", shell)
     movie = work / "tweetrix-v2.gbv"
     if movie.exists():
         with movie.open("rb") as stream:
@@ -103,7 +119,8 @@ def protected(work, arm, dest):
     write(build / "boot-splash.sha256", receipt)
     write(build / "shell-commit", commit + "\n")
     write(build / "shell-payload.sha256", manifest(build, [
-        "shell-commit", *FILES, "boot-splash.sha256", "../assets/boot/splash.rgb565"]))
+        "shell-commit", *FILES, "boot-splash.sha256", "../assets/boot/splash.rgb565",
+        *("../assets/system-art/" + name for name in ICONS)]))
     state = {"format": 1, "originals": {n: False for n in SPLASH["OWNED_FILES"]},
              "owns_boot_block": False,
              "panel": {"modules": ["spi_bcm2835", "panel_mipi_dbi"], "firmware": "panel.bin"}}
@@ -132,6 +149,10 @@ def writable(work, dest):
     config(shell / "config")
     shutil.copytree(work / "nest/image", shell, dirs_exist_ok=True)
     subprocess.run(["sha256sum", "-c", "--quiet", work / "nest/image.sha256"], cwd=shell, check=True)
+    overrides = shell / "data/system-art"
+    overrides.mkdir(parents=True, exist_ok=True)
+    if overrides.is_symlink() or any(overrides.iterdir()):
+        raise ValueError("Factory system artwork overrides must be empty")
     write(shell / "data/volume", "90\n")
     for name in ["n64", "psx/bios", "snes", "gb", "gbc", "gba", "nes", "genesis"]:
         (shell / "roms" / name).mkdir(parents=True)

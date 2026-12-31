@@ -462,17 +462,21 @@ open a system, **Up** or **Down** to cycle through games and **Left** or
 game, the selection and the next game, wrapping at either end. Press **A**
 or **Start** to open the game menu. Choose **Launch options** there to
 adjust settings for that game.
-The kit draws its own console artwork and labels. Custom artwork overrides
-the defaults independently at these paths.
+
+The kit includes eight [original console illustrations](assets/system-art/SOURCE.md)
+and uses the original Tweetrix sprite for Game Bird. The shell draws the
+system names as text. To customize an icon or label independently, place a
+PNG in the `system-art` directory beside your catalog.
 
 ```text
 data/system-art/<system-id>-icon.png
 data/system-art/<system-id>-logo.png
 ```
 
-The shell fits PNGs to the screen, preserves transparency and trims transparent
-padding. Developer builds can also load optional art from the repository.
-Keep the restricted theme out of shipping images. See `assets/system-art/SOURCE.md`.
+For example, `data/system-art/gbc-icon.png` replaces only the Game Boy Color
+illustration. The shell trims transparent padding, preserves transparency
+and fits the artwork to the screen. Remove the custom file to restore the
+default.
 
 ### Scraping box art and metadata
 

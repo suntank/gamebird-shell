@@ -31,7 +31,7 @@ def check_idle():
 def main(executable, rounds):
     executable = Path(executable).resolve(strict=True)
     check(executable.is_file() and 1 <= rounds <= 4, "expected executable and 1-4 rounds")
-    check(Path("assets/ui/systemback.png").is_file() and
+    check(Path("assets/system-art/gb-icon.png").is_file() and
           Path("assets/system-art/apps-icon.png").is_file(), "run from the checkout root")
     fb = Path("/sys/class/graphics/fb1")
     check(contents(fb / "name").startswith("panel-mipi-dbi") and

@@ -10,15 +10,14 @@
 namespace gb::ui::screens {
 namespace {
 
-std::string FitText(std::string text, const std::size_t max_chars) {
-  if (text.size() <= max_chars) {
-    return text;
-  }
-  if (max_chars <= 3) {
-    return text.substr(0, max_chars);
-  }
-  text.resize(max_chars - 3);
-  return text + "...";
+// Long names share a prefix in the two twelve-character navigation slots.
+// Keep the selected system's full name in the center.
+std::string NeighborLabel(const std::string& name) {
+  if (name == "Game Boy Color") return "GBC";
+  if (name == "Game Boy Advance") return "GBA";
+  if (name == "Super Nintendo") return "SNES";
+  if (name == "Sony PlayStation") return "PlayStation";
+  return name.size() > 12 ? name.substr(0, 9) + "..." : name;
 }
 
 void DrawCenteredText(render::Surface240& surface,
@@ -246,8 +245,8 @@ void DrawSystems(render::Surface240& surface,
           (current + static_cast<int>(systems.size()) - 1) % systems.size();
       const int next = (current + 1) % systems.size();
       widgets::DrawContentText(surface, 16, 197,
-                        "< " + FitText(systems[previous].name, 12), theme.text_dim, 1);
-      const std::string next_text = FitText(systems[next].name, 12) + " >";
+                        "< " + NeighborLabel(systems[previous].name), theme.text_dim, 1);
+      const std::string next_text = NeighborLabel(systems[next].name) + " >";
       widgets::DrawContentText(surface,
                         224 - widgets::MeasureTextWidth(next_text), 197, next_text,
                         theme.text_dim, 1);

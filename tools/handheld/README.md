@@ -51,7 +51,7 @@ the installed native compiler instead.
 ```sh
 out=$(mktemp -d)
 cmake -S . -B "$out/build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-cmake --build "$out/build" -j1 --target gbshell gbhud menu_replay handheld_test menu_feedback_test shell_flow_test
+cmake --build "$out/build" -j1 --target gbshell gbhud menu_replay pack_wallpaper handheld_test menu_feedback_test shell_flow_test
 "$out/build/handheld_test"
 "$out/build/menu_feedback_test"
 "$out/build/shell_flow_test"
@@ -77,15 +77,17 @@ for src in "$out/base/src" src; do
 done
 ```
 
-For the first draw, run each command in fresh processes, alternating order.
-The uncached fixture has a copy of the original PNG and bird icon only.
+The factory menu uses the built-in background. To compare a custom wallpaper
+with and without caching, set `$wallpaper` to a square PNG you own, at
+least 240 pixels across. Run the uncached case first in a fresh directory.
 
 ```sh
 mkdir -p "$out/plain/assets/ui" "$out/plain/assets/system-art"
-cp assets/ui/systemback.png "$out/plain/assets/ui/"
+cp "$wallpaper" "$out/plain/assets/ui/systemback.png"
 cp assets/system-art/apps-icon.png "$out/plain/assets/system-art/"
 (cd "$out/plain" && "$out/build/menu_replay" --first-draw)
-"$out/build/menu_replay" --first-draw
+"$out/build/pack_wallpaper" "$out/plain/assets/ui/systemback.png"
+(cd "$out/plain" && "$out/build/menu_replay" --first-draw)
 ```
 
 ## Test the SPI panel

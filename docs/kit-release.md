@@ -43,10 +43,12 @@ kit with Nest preloads. Test the first and last game in each folder and
 the hidden-game visibility setting. Follow the [cartridge guide](third-party/cartridge-cores.md)
 for the added cores and matching source archive.
 
-* Include the owner's splash. Exclude Pixel TFT system icon and logo PNGs,
-  `assets/ui/systemback.png` and `assets/ui/systemback.rgb565`. The shell draws
-  its own art when those files are absent. Remove copies in source archives,
-  updater downloads and old deployments too.
+* Include the owner's splash and embedded Tweetrix. Verify the eight
+  [approved console illustrations](../assets/system-art/SOURCE.md) against
+  `tools/kit/console_art.py` in the protected shell's `assets/system-art`.
+  Keep the personal `data/system-art` directory empty. Exclude Pixel TFT
+  icons, logos and wallpaper, including `systemback.rgb565`, from all
+  shipping files, source archives and update payloads.
 * Use the Game Bird ARMhf bsnes-mercury Performance build for SNES. Its
   source uses a free SPC700 startup implementation and excludes the
   original profile ROMs. Check the stock

@@ -1,12 +1,16 @@
 """Regression tests for the Pi's disk layout and offline staging filters."""
+import hashlib
 import json
+import os
 from pathlib import Path
 import runpy
 import shlex
+import shutil
 import struct
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 ASSEMBLE = runpy.run_path(str(REPO / "tools/kit/assemble.py"))
@@ -27,6 +31,112 @@ class KitAssembly(unittest.TestCase):
             self.assertEqual(table[offset + 4], kind)
             self.assertEqual(struct.unpack_from("<II", table, offset + 8), (start, size))
         self.assertEqual((grow["START"] + grow["INITIAL"]) * 512, ASSEMBLE["SIZE"])
+
+    def test_factory_console_art(self):
+        # Run both halves of the real staging pipeline on a disposable payload.
+        icons = STAGE["ICONS"]
+        systems = "gb gbc gba nes snes genesis n64 psx".split()
+        self.assertEqual(set(icons), {name + "-icon.png" for name in systems})
+        self.assertEqual(len(set(icons.values())), 8)
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            arm = work / "arm"
+            arm.mkdir()
+            elf = bytearray(52)
+            elf[:6] = b"\x7fELF\x01\x01"
+            struct.pack_into("<H", elf, 18, 40)
+            struct.pack_into("<I", elf, 36, 0x400)
+            revision = b"1" * 40
+            for name in STAGE["FILES"]:
+                (arm / name).write_bytes(elf + revision)
+            (work / "initwork").mkdir()
+            for version in (6, 7, 8):
+                (work / "initwork" / f"initrd.img-6.12.47+rpt-rpi-v{version}").touch()
+            (work / "tweetrix-v2.gbv").write_bytes(b"GBV2 fixture")
+            dest = work / "protected"
+            with patch.object(subprocess, "check_output", return_value=revision):
+                STAGE["protected"](work, arm, dest)
+            root = dest / "root"
+            shell = root / STAGE["SHELL"]
+            art = shell / "assets/system-art"
+            self.assertEqual({p.name for p in art.iterdir()}, set(icons))
+            self.assertEqual((shell / "assets/ui/tweetrix-v2.gbv").read_bytes(), b"GBV2 fixture")
+            for name, expected in icons.items():
+                file = art / name
+                self.assertFalse(file.is_symlink())
+                self.assertEqual(file.stat().st_mode & 0o777, 0o644)
+                self.assertEqual(hashlib.sha256(file.read_bytes()).hexdigest(), expected)
+                self.assertEqual(file.read_bytes(), (REPO / "assets/system-art" / name).read_bytes())
+            for base, path in [(root, "etc/gamebird/kit-build.sha256"),
+                               (shell / "build", "shell-payload.sha256")]:
+                entries = (base / path).read_text().splitlines()
+                for name, digest in icons.items():
+                    self.assertIn(f"{digest}  {os.path.relpath(art / name, base)}", entries)
+                subprocess.run(["sha256sum", "--quiet", "-c", path], cwd=base, check=True)
+
+            (work / "emulator-payload/retroarch/config").mkdir(parents=True)
+            image = work / "nest/image"
+            (image / "data").mkdir(parents=True)
+            (image / "data/fixture").write_bytes(b"fixture")
+            (work / "nest/image.sha256").write_text(STAGE["manifest"](image, ["data/fixture"]))
+            STAGE["writable"](work, work / "data")
+            personal = work / "data/gamebird-shell/data/system-art"
+            self.assertEqual(list(personal.iterdir()), [])
+            (image / "data/system-art").mkdir()
+            (image / "data/system-art/gb-icon.png").write_bytes(b"private")
+            with self.assertRaisesRegex(ValueError, "overrides must be empty"):
+                STAGE["writable"](work, work / "contaminated")
+
+    def test_only_approved_console_art(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            source = work / "art"
+            source.mkdir()
+            for name in STAGE["ICONS"]:
+                shutil.copyfile(REPO / "assets/system-art" / name, source / name)
+            for name in ("apps-icon.png", "nes-logo.png", "other-icon.png", "systemback.png"):
+                (source / name).write_bytes(b"unapproved")
+            STAGE["stage_console_art"](source, work / "good")
+            dest = work / "good/assets/system-art"
+            self.assertEqual({p.name for p in dest.iterdir()}, set(STAGE["ICONS"]))
+            test = source / "nes-icon.png"
+            test.unlink()
+            with self.assertRaisesRegex(ValueError, "Missing or linked"):
+                STAGE["stage_console_art"](source, work / "missing")
+            test.symlink_to(REPO / "assets/system-art" / test.name)
+            with self.assertRaisesRegex(ValueError, "Missing or linked"):
+                STAGE["stage_console_art"](source, work / "linked")
+            test.unlink()
+            test.write_bytes((source / "snes-icon.png").read_bytes())
+            with self.assertRaisesRegex(ValueError, "Unexpected console icon digest"):
+                STAGE["stage_console_art"](source, work / "swapped")
+
+    @unittest.skipUnless(shutil.which("mke2fs") and shutil.which("debugfs"), "needs e2fsprogs")
+    def test_restage_console_art(self):
+        # Exercise the alternate RC4 factory restaging path using only a tiny fixture.
+        stage = runpy.run_path(str(REPO / "tools/kit/restage-rc5.py"))
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            root = work / "root"
+            (root / STAGE["SHELL"] / "assets/boot").mkdir(parents=True)
+            (root / "gamebird-shell/data").mkdir(parents=True)
+            updater = root / stage["UPDATER"]
+            updater.parent.mkdir(parents=True)
+            updater.write_bytes(b"old updater")
+            fixture = work / "fixture.ext4"
+            subprocess.run(["mke2fs", "-q", "-t", "ext4", "-F", "-d", root, fixture, "8M"],
+                           check=True)
+            files = {path: REPO / "assets/system-art" / Path(path).name
+                     for path in stage["ICON_FILES"]}
+            files[stage["UPDATER"]] = REPO / "scripts/gamebird-updater.sh"
+            stage["replace"](fixture, files, 0, new_files=stage["ICON_FILES"])
+            stage["verify"](fixture, {**stage["ICON_FILES"],
+                                     stage["UPDATER"]: stage["sha"](files[stage["UPDATER"]])})
+            stage["prepare_overrides"](fixture)
+            stage["prepare_overrides"](fixture)
+            stage["debug"](fixture, work, ["mkdir /gamebird-shell/data/system-art/private"], True)
+            with self.assertRaisesRegex(ValueError, "empty, writable"):
+                stage["prepare_overrides"](fixture)
 
     def test_no_local_preferences(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -8,12 +8,17 @@ import argparse
 import hashlib
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import tempfile
 
 ROOT = "home/gamebird/gamebird-shell/"
 GAMES = "data/nest/games/"
 RECEIPT = "etc/gamebird/kit-build.sha256"
+ICONS = runpy.run_path(str(Path(__file__).with_name("console_art.py")))["ICONS"]
+ICON_FILES = {ROOT+"assets/system-art/"+name: digest for name, digest in ICONS.items()}
+UPDATER = "usr/local/lib/gamebird/gamebird-updater"
+EXECUTABLES = ("/gbshell", "/gblibd", "/gbhud", "/quake2", "/gamebird-updater")
 PROFILES = ["config/retroarch-psx.cfg", "config/retroarch-pcsx-rearmed-options.cfg"]
 BASE = {
     "nest-files.sha256": "88dd66b83a1dc699c2c81f92d99857b7d54980a86f1692c92595756c9f4610b9",
@@ -69,16 +74,30 @@ def verify(volume, checks):
     print(volume.name, "read back", len(checks), "matching files")
 
 
-def replace(volume, updates, uid, movie=False):
+def prepare_overrides(data):
+    # RC4 may lack this optional directory. Never clear a nonempty override.
+    folder = "/gamebird-shell/data/system-art"
+    parent = debug(data, data.parent, ["ls -p /gamebird-shell/data"])
+    if not any(row.endswith("/system-art//") for row in parent.splitlines()):
+        debug(data, data.parent, [f"mkdir {folder}", f"set_inode_field {folder} uid 1000",
+                                  f"set_inode_field {folder} gid 1000"], True)
+    entries = debug(data, data.parent, [f"ls -p {folder}"]).splitlines()
+    rows = [row for row in entries if row.startswith("/") and not row.startswith("/0/")]
+    require(len(rows) == 2 and any(row.endswith("/040755/1000/1000/.//") for row in rows),
+            "Expected an empty, writable personal artwork directory")
+
+
+def replace(volume, updates, uid, *, new_files=()):
     cmds = []
-    if movie:
-        cmds.append("mkdir /"+ROOT+"assets/ui")
+    # RC4 has no protected system-art or ui directory. It does have assets/boot.
+    for folder in sorted({str(Path(name).parent) for name in new_files}):
+        cmds.append(f'mkdir "/{folder}"')
     with tempfile.TemporaryDirectory(dir=volume.parent) as temp:
         for i, (name, source) in enumerate(updates.items()):
             dest = Path(temp)/str(i)
             dest.write_bytes(source.read_bytes())
-            mode = "0755" if name.endswith(("/gbshell", "/gblibd", "/gbhud", "/quake2")) else "0644"
-            if not name.endswith(".gbv"):
+            mode = "0755" if name.endswith(EXECUTABLES) else "0644"
+            if name not in new_files:
                 cmds.append(f'rm "/{name}"')
             cmds.extend([f'write {i} "/{name}"', f'set_inode_field "/{name}" mode 010{mode}',
                          f'set_inode_field "/{name}" uid {uid}', f'set_inode_field "/{name}" gid {uid}',
@@ -88,7 +107,7 @@ def replace(volume, updates, uid, movie=False):
         owners = re.findall(r"User:\s+(\d+)\s+Group:\s+(\d+)", result)
         require(owners == [(str(uid), str(uid))]*len(updates), "File ownership mismatch")
         modes = re.findall(r"Type: regular\s+Mode:\s+(\d+)", result)
-        require(modes == ["0755" if name.endswith(("/gbshell", "/gblibd", "/gbhud", "/quake2"))
+        require(modes == ["0755" if name.endswith(EXECUTABLES)
                           else "0644" for name in updates], "Unexpected modes")
 
 
@@ -110,7 +129,10 @@ def main():
                ("gbshell", "gblibd", "gbhud", "shell-commit", "shell-payload.sha256")]}
     movie = ROOT+"assets/ui/tweetrix-v2.gbv"
     changed = {n: stage/n for n in protected if protected[n] != prev.get(n)}
-    require(not prev.keys()-protected.keys() and changed.keys() <= allowed | {movie}, changed.keys())
+    for name, expected in ICON_FILES.items():
+        require(protected.get(name) == expected, "Missing or unapproved console art: "+name)
+    require(not prev.keys()-protected.keys() and changed.keys() <= allowed | {movie, UPDATER} | ICON_FILES.keys(),
+            changed.keys())
     require(ROOT+"build/gbshell" in changed, "Shell was not updated")
     for name, digest in protected.items():
         require(sha(stage/name) == digest, name)
@@ -132,8 +154,9 @@ def main():
     volume = args.work/"factory-volume"
     volume.write_text("90\n")
     files["gamebird-shell/data/volume"] = volume
+    prepare_overrides(data)
     replace(data, files, 1000)
-    replace(root, changed, 0, movie in changed)
+    replace(root, changed, 0, new_files=protected.keys()-prev.keys())
     verify(data, {**before, **{n: sha(p) for n, p in files.items()}})
     verify(root, {**protected, RECEIPT: sha(stage/RECEIPT)})
     nest.update(PAYLOAD)

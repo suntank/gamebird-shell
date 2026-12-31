@@ -15,6 +15,31 @@ Prepare these in a fresh directory, referred to below as `$work`. Use only trust
 * Prepare repository-authenticated ARMhf updates under `packages/{updates,security}/`, checksum manifests `SHA256SUMS` and `security-SHA256SUMS`, and tab-separated package, old version and new version files `upgrades.tsv` and `security-versions.tsv`. Verify the complete transaction against the base package status first. Only packages that the authenticated manifests cover may be staged.
 * The build VM uses a generic ARM64 kernel in `virt/Image` with ARM32 compatibility, ext4 and virtio block built in. The reference used the uncompressed Ubuntu 24.04 arm64 6.8.0-31-generic kernel and static ARM64 BusyBox at `virt/init/bin/busybox`. Create `virt/init/{proc,dev,sys,base,mod}` as empty directories. This kernel never enters the shipping image. The separate Pi boot test uses the kernel and initramfs extracted from the shipping image.
 
+## System artwork
+
+The protected staging step copies only the eight console PNGs in
+[`console_art.py`](console_art.py) and validates their SHA-256 values.
+Both factory receipts include the icons. The image checker reads each
+installed file and compares it to the same off-card list. The writable
+`gamebird-shell/data/system-art` directory must be present and empty.
+The kit installer preserves the factory art across shell updates. Older
+kits without these factory illustrations keep their existing fallbacks.
+
+Use the checker from the matching source revision for older candidates.
+To verify the menu and both staging paths on a host, run the following
+after building with tests enabled. Pillow is needed for the contact sheet.
+
+```sh
+ctest --test-dir build -R 'console_art|kit_assembly|check_kit_image|updater' --output-on-failure
+./build/console_art_test build/carousel
+python3 tools/console_art_sheet.py build/carousel
+```
+
+The test uses a disposable catalog. Each tile in `build/carousel/carousel.png`
+shows the 240×240 renderer output at native resolution. See `geometry.tsv`
+for the bounds of the visible pixels and `apps-embedded.ppm` for the
+embedded mascot used on the kit.
+
 ## Assembly
 
 Run from the repository root with QEMU, e2fsprogs, rsync, cpio, dosfstools, mtools, sfdisk, zstd, ffmpeg and xz available. The workspace-local runtime in `tools/gamebird-vm/runtime.sh` can supply QEMU and mtools. Start with no preexisting destination volumes or output image. Store all build logs outside the release image.

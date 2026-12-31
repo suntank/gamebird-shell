@@ -274,6 +274,25 @@ class UpdaterTest(unittest.TestCase):
         self.assertEqual(self.status()["phase"], "ERROR")
         self.assertNotIn("reboot", self.commands.read_text())
 
+    def test_kit_update_preserves_factory_and_personal_art(self):
+        source = self.inner_source()
+        (self.root / "protected/etc/gamebird").mkdir(parents=True)
+        (self.root / "protected/etc/gamebird/kit").touch()
+        files = ("assets/system-art/gb-icon.png", "assets/ui/tweetrix-v2.gbv",
+                 "data/system-art/gb-icon.png", "data/system-art/gb-logo.png")
+        for name in files:
+            target = self.shell / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("installed " + name)
+        # Simulate an update with filtered icons and a new, untrusted logo.
+        (source / "assets/system-art").mkdir()
+        (source / "assets/system-art/gb-logo.png").touch()
+        result = self.run_updater("inner", "0", "1", "a" * 40, str(source))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name in files:
+            self.assertEqual((self.shell / name).read_text(), "installed " + name)
+        self.assertFalse((self.shell / "assets/system-art/gb-logo.png").exists())
+
     def test_inner_install_stamps_only_completed_payload(self):
         source = self.inner_source()
         result = self.run_updater("inner", "0", "1", "a" * 40, str(source))

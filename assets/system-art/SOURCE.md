@@ -1,52 +1,39 @@
-# Bundled system artwork
+# Game Bird system artwork
 
-`apps-icon.png` links to the [original Game Bird Tweetrix sprite](../ui/SOURCE.md#tweetrix).
-The shell also embeds that sprite for kits without the theme.
+## Console illustrations
 
-The `snes`, `n64` and `psx` console and logo pairs and the Game Bird wordmark
-(`apps-logo.png`) are unchanged PNGs from the supplied Pixel TFT theme.
-The shell fits the visible artwork bounds and composites transparency against
-the UI wallpaper. The original notice below covers those theme files.
+The project owner supplied and approved the original illustrations in
+`Game-Bird-Console-Icons.zip` for local review. The archive SHA-256 is
+`e6a99303c18e5db5f872e4a01aa34103c479fab41d6d9e20459ec44c57b6c8b9`.
+The archive README identifies these as generated pixel art. Each transparent
+104×96 PNG was copied byte for byte. The source sheet, preview and archive
+stay outside the kit.
 
-## Original source notice
+| System | File |
+| --- | --- |
+| Game Boy | `gb-icon.png` |
+| Game Boy Color | `gbc-icon.png` |
+| Game Boy Advance | `gba-icon.png` |
+| NES | `nes-icon.png` |
+| Super Nintendo | `snes-icon.png` |
+| Sega Genesis | `genesis-icon.png` |
+| Nintendo 64 | `n64-icon.png` |
+| Sony PlayStation | `psx-icon.png` |
 
-# Pixel TFT - EmulationStation Theme for RetroPie
+[The protected artwork list](../../tools/kit/console_art.py) records each
+file's SHA-256. The system names are text labels for identification. No
+official logo files are bundled. No endorsement or legal clearance is
+implied. Public and commercial distribution remain outside this review.
 
-EmulationStation/RetroPie Theme 'Pixel TFT' v0.2 by [Rookervik](https://retropie.org.uk/forum/user/rookervik)
+## Game Bird mascot
 
-*Source*: [retropie.org.uk](https://retropie.org.uk/forum/topic/2700/low-resolution-theme/72)
+`apps-icon.png` links to the [original Tweetrix sprite](../ui/SOURCE.md#tweetrix).
+The kit uses the same sprite embedded in the shell.
 
-## Updates
+## Historical attribution
 
-* 8-22-2016: Added TRS-80
-
-## Credits
-
-Thanks to muriani for the super-sexy Sega CD logo!
-
-## Preview Image
-
-![Pixel TFT Preview Image](https://retropie.org.uk/forum/uploads/files/1471716197295-img_3525-resized.jpg)
-
-*Image Credit:* [gamer85](https://retropie.org.uk/forum/topic/2700/low-resolution-theme/61)
-
-## License
-
-ALLOWED:
-
-* Share and duplicate as it is
-* Edit, alter, change it
-
-REQUIREMENTS:
-
-* Attribution, give credit to the creator
-* Indicate changes to it
-* Publish the changes under the same license
-
-PROHIBITED:
-
-* Commercial distribution
-
-## LOGO NOTICE:
-
-The used logos and trademarks are copyright of their respective owners.
+Earlier development revisions used the separate Pixel TFT v0.2 theme by
+[Rookervik](https://retropie.org.uk/forum/topic/2700/low-resolution-theme/72).
+The noncommercial theme artwork has been removed. Its original credits
+and terms remain in the earlier revision at
+`4abe825dcaea65446807916d3c5d62c065d97821:assets/system-art/SOURCE.md`.

@@ -102,23 +102,18 @@ int main() {
              surface.Pixels()[81 * 240 + 156] == theme.gold,
          "missing system icon draws the gamepad D-pad and action buttons");
 
-  gb::render::ImageCache wallpaper(1);
-  std::string image_error;
-  const auto* background = wallpaper.LoadPng(
-      gb::render::BundledAsset("ui/systemback.png").string(), image_error);
-  Expect(background && image_error.empty(), "bundled systemback wallpaper loads");
   gb::render::Surface240 backdrop;
   gb::render::DrawThemeBackground(backdrop, theme);
   gb::ui::screens::DrawSystems(surface, theme,
       {{"Super Nintendo", 3,
         gb::render::BundledSystemArt("snes-icon.png").string(),
-        gb::render::BundledSystemArt("snes-logo.png").string()}}, 0, "");
+        ""}}, 0, "");
   Expect(surface.Pixels()[36 * 240 + 68] == backdrop.Pixels()[36 * 240 + 68] &&
              surface.Pixels()[140 * 240 + 28] == backdrop.Pixels()[140 * 240 + 28],
-         "console and logo letterboxing retain the full-screen wallpaper");
-  Expect(background && surface.Pixels()[0] == background->pixels[0] &&
-             surface.Pixels()[239 * 240 + 239] == background->pixels.back(),
-         "systemback fills the entire screen including its corners");
+         "transparent console margins retain the full-screen background");
+  Expect(surface.Pixels()[0] == backdrop.Pixels()[0] &&
+             surface.Pixels()[239 * 240 + 239] == backdrop.Pixels()[239 * 240 + 239],
+         "system background fills the screen including its corners");
 
   gb::ui::screens::DrawGameBrowser(
       surface, theme, "Super Nintendo",

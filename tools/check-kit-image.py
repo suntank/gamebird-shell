@@ -7,6 +7,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import runpy
 import shlex
 import sqlite3
 import subprocess
@@ -36,8 +37,10 @@ STOCK_REMOTE_UNITS = {
     "samba.service", "samba-ad-dc.service", "winbind.service",
     "smbd.socket", "nmbd.socket",
 }
+# Use the same trusted, off-card icon hashes as the kit builder.
+ICONS = runpy.run_path(str(Path(__file__).resolve().parent / "kit/console_art.py"))["ICONS"]
 # Pixel TFT system icons, logos, wallpaper and packed wallpaper from c6fdc7d.
-# Original replacement artwork can reuse the same names.
+# Keep the denial independent of names, extensions and the approved list.
 PIXEL_TFT = {
     "d114c48c5c631d4fb2057c0cffa3fbc7d3701dfacbfcab2ed901b5ef7574aa51",
     "8654b78e8d5effb6d60ffb0b56e1947fbb598723a1bd8049ae9f96121e056550",
@@ -266,6 +269,36 @@ def check_core_records(root, data, issues):
         issues.append("Stock bsnes-mercury source archive includes firmware")
 
 
+def check_protected_art(root, issues):
+    if ICONS.keys() != {f"{system}-icon.png" for system in KIT_CORES}:
+        raise ValueError("Invalid console art inventory")
+    assets = HOME + SHELL + "/assets"
+    for folder, allowed in (("system-art", ICONS.keys()), ("ui", {"tweetrix-v2.gbv"})):
+        directory = assets + "/" + folder
+        entries = root.entries(directory, optional=True)
+        if folder == "system-art":
+            for name in sorted(allowed - entries.keys()):
+                issues.append(f"Missing console icon at {directory}/{name}")
+        for name in entries:
+            if not re.fullmatch(r"[A-Za-z0-9_.+-]+", name):
+                issues.append(f"Unexpected artwork name under {directory}")
+                continue
+            path = directory + "/" + name
+            if name not in allowed:
+                issues.append(f"Unexpected protected artwork at {path}")
+            if not root.regular(path):
+                issues.append(f"Expected nonempty regular artwork file at {path}")
+                continue
+            content = root.read("cat", path)
+            digest = hashlib.sha256(content).hexdigest()
+            if digest in PIXEL_TFT:
+                issues.append(f"Noncommercial Pixel TFT artwork at {path}")
+            if folder == "system-art" and name in allowed and digest != ICONS[name]:
+                issues.append(f"Console icon differs from approved SHA-256 at {path}")
+            if folder == "ui" and name in allowed and not content.startswith(b"GBV2"):
+                issues.append(f"Invalid Tweetrix screensaver at {path}")
+
+
 def check_library(root, data, configured, issues, empty_library):
     if "apps" not in configured:
         issues.append("Nest requires an apps system that launches .gbgame records")
@@ -293,6 +326,8 @@ def check_library(root, data, configured, issues, empty_library):
         if not armhf(data, "/retroarch/config/cores/" + name):
             issues.append(f"Missing or invalid ARMhf N64 dependency {name}")
     check_core_records(root, data, issues)
+    if data.listing(SHELL + "/data/system-art") is None:
+        issues.append("Missing personal system artwork directory")
 
     for fs, base, retroarch in [(root, HOME + SHELL, HOME + "/.config/retroarch"),
                                 (root, "/data" + SHELL, "/data/retroarch/config"),
@@ -301,6 +336,8 @@ def check_library(root, data, configured, issues, empty_library):
         preloads = fs is data and not empty_library
         empty = ["/data/nest/saves", "/data/nest/logs", "/data/continue", "/data/artwork",
                  "/data/system-art", "/backups", "/data/backups", "/roms-backup"]
+        if base != HOME + SHELL:
+            empty.extend(("/assets/system-art", "/assets/ui"))
         if not preloads:
             empty.extend(("/apps", "/data/nest/games", "/data/nest/cache"))
         for suffix in empty:
@@ -338,13 +375,7 @@ def check_library(root, data, configured, issues, empty_library):
                  HOME + SHELL + "/build/CMakeFiles", HOME + "/.local/share/gamebird-shell"):
         if has_files(root, path):
             issues.append(f"Review legacy data or build files under {path}")
-    for path in ("assets/system-art", "assets/ui"):
-        directory = HOME + SHELL + "/" + path
-        for name in root.entries(directory, True):
-            if name.lower().endswith((".png", ".rgb565")):
-                file = directory + "/" + name
-                if hashlib.sha256(root.read("cat", file)).hexdigest() in PIXEL_TFT:
-                    issues.append(f"Noncommercial Pixel TFT artwork at {file}")
+    check_protected_art(root, issues)
     lower = HOME + SHELL + "/config/systems.d"
     for name in root.entries(lower, True):
         if name.endswith(".json") and b"snes9x" in root.read("cat", lower + "/" + name).lower():

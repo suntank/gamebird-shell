@@ -481,11 +481,11 @@ esac
   Expect(cards.size() == lib.systems.size(), "bundled art does not add systems");
   for (std::size_t i = 0; i < lib.systems.size(); ++i) {
     if (lib.systems[i].id != "snes") continue;
-    Expect(fs::is_regular_file(cards[i].icon_path) && fs::is_regular_file(cards[i].logo_path),
-           "supported system gets bundled console and logo without data artwork");
+    Expect(fs::is_regular_file(cards[i].icon_path) && !fs::exists(cards[i].logo_path),
+           "bundled console uses a text label without custom artwork");
     fs::create_directories(lib.system_artwork_dir);
     const auto custom = fs::path(lib.system_artwork_dir) / "snes-logo.png";
-    fs::copy_file(cards[i].logo_path, custom);
+    fs::copy_file(cards[i].icon_path, custom);
     cards = BuildSystemCards(lib);
     Expect(cards[i].logo_path == custom.string() && fs::is_regular_file(cards[i].icon_path),
            "custom logo takes priority while console keeps its bundled default");

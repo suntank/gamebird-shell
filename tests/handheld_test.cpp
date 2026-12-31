@@ -107,23 +107,32 @@ void TestHud(const fs::path& root) {
 
 void TestWallpaper(const fs::path& root) {
   if constexpr (std::endian::native != std::endian::little) return;
-  const fs::path png = "assets/ui/systemback.png";
+  const auto temp = root / "assets/ui/systemback.png";
+  fs::create_directories(temp.parent_path());
+  fs::copy_file("assets/ui/splash.png", temp);
+  const auto size = fs::file_size(temp);
   render::ImageCache decoder;
   std::string error;
-  const auto* original = decoder.LoadPng(png, error);
+  const auto* original = decoder.LoadPng(temp, error);
   render::Wallpaper pixels;
-  assert(original && render::ReadWallpaper(png, pixels));
-  assert(std::ranges::equal(pixels, original->pixels));
-  const auto temp = root / png;
-  fs::create_directories(temp.parent_path());
-  fs::copy_file(png, temp);
-  const fs::path cache = "assets/ui/systemback.rgb565";
+  assert(original && original->pixels.size() == pixels.size());
   assert(!render::ReadWallpaper(temp, pixels));
-  fs::copy_file(cache, root / cache);
+  std::ranges::copy(original->pixels, pixels.begin());
+  const auto checksum = render::WallpaperChecksum(temp, pixels);
+  assert(checksum);
+  const auto cache = root / "assets/ui/systemback.rgb565";
+  {
+    std::ofstream sidecar(cache, std::ios::binary);
+    sidecar.write(reinterpret_cast<const char*>(pixels.data()), sizeof(pixels));
+    sidecar.write(reinterpret_cast<const char*>(&*checksum), sizeof(*checksum));
+  }
+  pixels.fill(0);
+  assert(render::ReadWallpaper(temp, pixels));
+  assert(std::ranges::equal(pixels, original->pixels));
   std::ofstream(temp, std::ios::app).put('x');
   assert(!render::ReadWallpaper(temp, pixels));
-  fs::resize_file(temp, fs::file_size(png));
-  std::fstream(root / cache, std::ios::in | std::ios::out | std::ios::binary)
+  fs::resize_file(temp, size);
+  std::fstream(cache, std::ios::in | std::ios::out | std::ios::binary)
       .put(static_cast<char>(pixels[0] ^ 1));
   assert(!render::ReadWallpaper(temp, pixels));
   // An invalid cache must still render the exact PNG through the shell.
@@ -133,7 +142,7 @@ void TestWallpaper(const fs::path& root) {
   render::DrawThemeBackground(surface, render::DefaultTheme());
   assert(std::equal(original->pixels.begin(), original->pixels.end(), surface.Pixels()));
   fs::current_path(cwd);
-  fs::resize_file(root / cache, 1);
+  fs::resize_file(cache, 1);
   assert(!render::ReadWallpaper(temp, pixels));
 }
 

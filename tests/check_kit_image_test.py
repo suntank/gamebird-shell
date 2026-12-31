@@ -2,6 +2,7 @@
 import hashlib
 import json
 from pathlib import Path
+import runpy
 import shutil
 import sqlite3
 import struct
@@ -11,6 +12,7 @@ import tempfile
 import unittest
 
 REPO = Path(__file__).resolve().parents[1]
+ICONS = runpy.run_path(str(REPO / "tools/kit/console_art.py"))["ICONS"]
 TOOLS = ("mke2fs", "sfdisk", "e2image", "debugfs")
 # Synthetic ELF32 ARM EABI hard-float header, never executed.
 ARMHF = b"\x7fELF\x01\x01" + bytes(12) + b"\x28\x00" + bytes(16) + struct.pack("<I", 0x05000400) + bytes(12)
@@ -26,11 +28,17 @@ class CheckKitImage(unittest.TestCase):
         self.data = self.work / "data"
         self.shell = self.data / "gamebird-shell"
         self.cores = self.data / "retroarch/config/cores"
+        self.protected = self.root / "home/gamebird/gamebird-shell"
+        self.icons = self.protected / "assets/system-art"
+        self.ui = self.protected / "assets/ui"
+        self.icons.mkdir(parents=True)
+        for name in ICONS:
+            shutil.copyfile(REPO / "assets/system-art" / name, self.icons / name)
         self.label = "GAMEBIRD-DATA"
         for directory in (self.root / "etc/systemd/system/multi-user.target.wants",
                           self.data / "system/network-connections", self.data / "system/bluetooth",
                           self.shell / "apps", self.shell / "roms/psx/bios",
-                          self.shell / "config/systems.d", self.shell / "data", self.cores):
+                          self.shell / "config/systems.d", self.shell / "data/system-art", self.cores):
             directory.mkdir(parents=True)
         mounts = "".join(f"/data/gamebird-shell/{s} /home/gamebird/gamebird-shell/{s} none bind 0 0\n"
                          for s in ("apps", "config", "roms", "data"))
@@ -136,6 +144,8 @@ class CheckKitImage(unittest.TestCase):
 
     def test_released_preloads_without_history(self):
         self.preload()
+        self.ui.mkdir()
+        (self.ui / "tweetrix-v2.gbv").write_bytes(b"GBV2fixture")
         image = self.image()
         result = self.audit(image, "--nest-checksums", self.ledger)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -144,6 +154,70 @@ class CheckKitImage(unittest.TestCase):
         result = self.audit(self.image())
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.audit(image, "--empty-library").returncode, 1)
+
+    def test_missing_protected_icons_in_empty_kit(self):
+        shutil.rmtree(self.icons)
+        (self.shell / "data/system-art").rmdir()
+        result = self.audit(self.image(), "--empty-library")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("Missing personal system artwork directory", result.stdout)
+        self.assertEqual(result.stdout.count("Missing console icon"), 8, result.stdout)
+        for name in ICONS:
+            self.assertIn(f"/home/gamebird/gamebird-shell/assets/system-art/{name}", result.stdout)
+
+    def test_tampered_icons_logos_and_wallpaper(self):
+        self.preload()
+        (self.icons / "gb-icon.png").unlink()
+        (self.icons / "gbc-icon.png").write_bytes((self.icons / "gba-icon.png").read_bytes())
+        (self.icons / "psx-icon.png").write_bytes(b"tampered")
+        (self.icons / "snes-icon.png").write_bytes(b"")
+        (self.icons / "nes-icon.png").unlink()
+        (self.icons / "nes-icon.png").symlink_to("n64-icon.png")
+        (self.icons / "apps-logo.png").write_bytes(b"unapproved logo")
+        (self.icons / "hidden").mkdir()
+        self.ui.mkdir()
+        (self.ui / "systemback.png").write_bytes(b"unapproved wallpaper")
+        (self.ui / "tweetrix-v2.gbv").write_bytes(b"unapproved animation")
+        result = self.audit(self.image(), "--nest-checksums", self.ledger)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        for message, name in (
+                ("Missing console icon", "system-art/gb-icon.png"),
+                ("Console icon differs from approved SHA-256", "system-art/gbc-icon.png"),
+                ("Console icon differs from approved SHA-256", "system-art/psx-icon.png"),
+                ("Expected nonempty regular artwork file", "system-art/snes-icon.png"),
+                ("Expected nonempty regular artwork file", "system-art/nes-icon.png"),
+                ("Unexpected protected artwork", "system-art/apps-logo.png"),
+                ("Unexpected protected artwork", "system-art/hidden"),
+                ("Unexpected protected artwork", "ui/systemback.png"),
+                ("Invalid Tweetrix screensaver", "ui/tweetrix-v2.gbv")):
+            self.assertIn(f"{message} at /home/gamebird/gamebird-shell/assets/{name}", result.stdout)
+
+    def test_denylisted_bytes_are_rejected_even_under_an_allowed_name(self):
+        # Exercise the hash denial without retaining noncommercial artwork
+        # in the repository. The file name and header alone would pass.
+        audit = runpy.run_path(str(REPO / "tools/check-kit-image.py"))
+        fixture = b"GBV2synthetic restricted bytes"
+        audit["PIXEL_TFT"].add(hashlib.sha256(fixture).hexdigest())
+        self.ui.mkdir()
+        (self.ui / "tweetrix-v2.gbv").write_bytes(fixture)
+        root = audit["Partition"](self.image(), 2 * 1024 * 1024, self.work / "audit.ext4")
+        issues = []
+        audit["check_protected_art"](root, issues)
+        self.assertEqual(issues, ["Noncommercial Pixel TFT artwork at "
+                                  "/home/gamebird/gamebird-shell/assets/ui/tweetrix-v2.gbv"])
+
+    def test_artwork_overrides_must_be_empty_including_under_mounts(self):
+        for base in (self.shell, self.protected, self.root / "data/gamebird-shell"):
+            overrides = base / "data/system-art"
+            overrides.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(self.icons / "gb-icon.png", overrides / "gb-icon.png")
+        (self.shell / "assets/system-art").mkdir(parents=True)
+        (self.shell / "assets/system-art/custom.png").touch()
+        result = self.audit(self.image(), "--empty-library")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        for base in ("", "/home/gamebird", "/data"):
+            self.assertIn(f"Review nonempty {base}/gamebird-shell/data/system-art", result.stdout)
+        self.assertIn("Review nonempty /gamebird-shell/assets/system-art", result.stdout)
 
     def test_bad_preload_and_changed_payload(self):
         self.preload()

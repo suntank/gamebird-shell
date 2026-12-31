@@ -179,7 +179,13 @@ install_shell_payload() {
   write_status "INSTALLING GAMEBIRD" 88 0 1 1 "Installing verified build" \
     "$remote_commit"
   mkdir -p "$target" "$target/build" /data/gamebird-shell/config
-  rsync -a --delete \
+  # The kit strips theme downloads before this step. Preserve the approved
+  # factory illustrations and separately provisioned movie across --delete.
+  local -a factory_art=()
+  if [[ -f "$kit_profile" ]]; then
+    factory_art=(--exclude=/assets/system-art/ --exclude=/assets/ui/tweetrix-v2.gbv)
+  fi
+  rsync -a --delete "${factory_art[@]}" \
     --exclude=.git --exclude=build --exclude=config --exclude=data \
     --exclude=roms --exclude=apps --exclude=/tools/gamebird-vm/ \
     "$source_dir/" "$target/"
