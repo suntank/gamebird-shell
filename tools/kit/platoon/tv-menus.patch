@@ -1,12 +1,73 @@
 --- a/src/client/cl_screen.c
 +++ b/src/client/cl_screen.c
-@@ -3137,0 +3138,2 @@ SCR_ShopCard(const quartermaster_panel_t
+@@ -1916,2 +1916,4 @@ SCR_DrawZombieMovement(const player_stat
+-void
+-SCR_DrawLoadoutHUD(const player_state_t *ps, int slot, int x, int y, float scale)
++/* A nonzero dock width keeps a TV split's badges and charge on a single
++ * baseline. All other displays retain the original wrapping and scale. */
++static void
++SCR_DrawLoadout(const player_state_t *ps, int slot, int x, int y, float scale, int dock)
+@@ -1944,0 +1947,13 @@ SCR_DrawLoadoutHUD(const player_state_t
++	int pitch = side + gap;
++	if (dock)
++	{
++		int count = equipped;
++		for (unsigned bits = (unsigned short)ranks; bits; bits >>= 2)
++			count += !!(bits & 3);
++		/* Reserve the ultimate badge and a full twelve-character label,
++		 * even when a custom ruleset enables all ten perks. */
++		int free_width = dock - (ultimate ? pitch + 96 + 2 * gap : 0);
++		if (count) pitch = Q_min(pitch, free_width / count);
++	}
++	int badge = dock ? pitch - Q_max(1, pitch / 10) : side;
++
+@@ -1949 +1964 @@ SCR_DrawLoadoutHUD(const player_state_t
+-		Draw_StretchPic(x, y, side, side, SCR_CampaignPerkArt(id)->icon);
++		Draw_StretchPic(x, y + side - badge, badge, badge, SCR_CampaignPerkArt(id)->icon);
+@@ -1951,2 +1966,2 @@ SCR_DrawLoadoutHUD(const player_state_t
+-			Draw_Fill(x + j * side / 3, y + side - gap, side / 3 - 1, gap, PP_UI_BRASS);
+-		x += side + gap;
++			Draw_Fill(x + j * badge / 3, y + side - gap, Q_max(1, badge / 3 - 1), gap, PP_UI_BRASS);
++		x += pitch;
+@@ -1965,2 +1980,2 @@ SCR_DrawLoadoutHUD(const player_state_t
+-			Draw_StretchPic(x, y, side, side, zombie ? mutation_art[i].icon : perk_art[i].icon);
+-			x += side + gap;
++			Draw_StretchPic(x, y + side - badge, badge, badge, zombie ? mutation_art[i].icon : perk_art[i].icon);
++			x += pitch;
+@@ -1971 +1986 @@ SCR_DrawLoadoutHUD(const player_state_t
+-	if (drawn > DM_MAX_PERKS && ultimate)
++	if (!dock && drawn > DM_MAX_PERKS && ultimate)
+@@ -1990 +2005,3 @@ SCR_DrawLoadoutHUD(const player_state_t
+-		int next = y + side + gap;
++		/* In TV splits the bottom row is occupied. Leave the line above
++		 * it available to scores, and stack movement timers above that. */
++		int next = dock ? y - 56 : y + side + gap;
+@@ -2007 +2024 @@ SCR_DrawLoadoutHUD(const player_state_t
+-		int length = side * 4;
++		int length = dock ? 96 : side * 4;
+@@ -2066,0 +2084,15 @@ void
++SCR_DrawLoadoutHUD(const player_state_t *ps, int slot, int x, int y, float scale)
++{
++	SCR_DrawLoadout(ps, slot, x, y, scale, 0);
++}
++
++enum { TV_BADGE_SIZE = 20, TV_BOTTOM_GAP = 6, TV_WEAPON_SPACE = 48 };
++
++void
++SCR_DrawTVLoadout(const player_state_t *ps, int slot, const ss_viewport_t *hud)
++{
++	SCR_DrawLoadout(ps, slot, hud->x + 8, hud->y + hud->h - TV_BOTTOM_GAP - TV_BADGE_SIZE,
++		TV_BADGE_SIZE / 24.f, hud->w - 8 - TV_WEAPON_SPACE);
++}
++
++void
+@@ -3137,0 +3170,2 @@ SCR_ShopCard(const quartermaster_panel_t
 +#include "cl_tv_shop.inc"
 +
-@@ -3143 +3145 @@ SCR_DrawQuartermasterPanel(const quarter
+@@ -3143 +3177 @@ SCR_DrawQuartermasterPanel(const quarter
 -	if (SCR_SmallPanel(width) && (height < 220 || width < 224))
 +	if (!SCR_TVMenu(width, height) && SCR_SmallPanel(width) && (height < 220 || width < 224))
-@@ -3217,0 +3220,8 @@ SCR_DrawQuartermasterPanel(const quarter
+@@ -3217,0 +3252,8 @@ SCR_DrawQuartermasterPanel(const quarter
 +	if (SCR_TVMenu(width, height))
 +	{
 +		if (counting)
@@ -15,17 +76,17 @@
 +			counting ? animated_balance : panel->balance, portrait, tier_label);
 +		return;
 +	}
-@@ -3837,0 +3848,2 @@ SCR_BagCard(int x, int y, int w, int h,
+@@ -3837,0 +3880,2 @@ SCR_BagCard(int x, int y, int w, int h,
 +#include "cl_tv_bags.inc"
 +
-@@ -3883,0 +3896,6 @@ SCR_QMBags(char *data, int left, int top
+@@ -3883,0 +3928,6 @@ SCR_QMBags(char *data, int left, int top
 +	if (SCR_TVMenu(width, height))
 +	{
 +		SCR_TVBags(left, top, width, height, row, series, balance, pellets, owned,
 +			equipped, guns, available, style, other, receipt, gamepad, seconds, field, total, count);
 +		return;
 +	}
-@@ -5204,0 +5223,8 @@ SCR_DrawQuartermaster(char *layout, cons
+@@ -5204,0 +5255,8 @@ SCR_DrawQuartermaster(char *layout, cons
 +	/* Backdrop and fade cover every pixel. Inset only the menu at physical
 +	 * screen edges, keeping the inner split boundaries available for text. */
 +	const ss_viewport_t menu = SCR_GameBirdHUDViewport((ss_viewport_t){
@@ -34,11 +95,86 @@
 +	top = menu.y;
 +	width = menu.w;
 +	height = menu.h;
-@@ -5223 +5249,3 @@ SCR_DrawQuartermaster(char *layout, cons
+@@ -5223 +5281,3 @@ SCR_DrawQuartermaster(char *layout, cons
 -	if (!strncmp(page, "qmscores ", 9))
 +	if (!strncmp(page, "qmscores ", 9) && SCR_TVMenu(width, height))
 +		SCR_TVShopScores(page, left, top, width, height, gamepad);
 +	else if (!strncmp(page, "qmscores ", 9))
+@@ -5896,0 +5957,58 @@ static void
++SCR_BasePrompt(char *prompt, size_t size, const frame_t *frame, const char *action)
++{
++	const ss_local_player_t *slot = NULL;
++	for (int i = 0; i < SS_MAX_LOCAL_PLAYERS; ++i)
++	{
++		const ss_local_player_t *s = SS_GetSlot(i);
++		if (s && s->active && frame == (i ? &s->frame : &cl.frame))
++		{
++			slot = s;
++			break;
++		}
++	}
++	qboolean pad = slot ? slot->device_index >= 2 : Key_UsingGamepad();
++	const char *use = SCR_UseHint(slot, pad, false);
++	Com_sprintf(prompt, size, "[%s] %s", use, action);
++}
++
++/* The barracks and firing range send a layout after the normal HUD.
++ * Draw their directions first so the vitals start below the last line.
++ * Keep interaction prompts clear of the bottom-left meter and weapon. */
++int
++SCR_DrawTVSplitHeader(char *layout, const frame_t *frame, const ss_viewport_t *hud)
++{
++	qboolean base = !strncmp(layout, "basehint ", 9);
++	if (!base && strncmp(layout, "rangehud ", 9)) return 0;
++	layout += 9;
++	int x = hud->x + 4, y = hud->y + 4, width = hud->w - 8;
++	int columns = (width - 12) / 8;
++	for (int i = 0; i < 2; ++i)
++	{
++		const char *line = COM_Parse(&layout);
++		int rows = (int)strlen(line) > columns ? 2 : 1;
++		if (!*line) continue;
++		int h = rows * 10 + 2;
++		Draw_Fill(x, y, width, h, PP_UI_SURFACE);
++		Draw_Fill(x, y, 2, h, PP_UI_BRASS);
++		SCR_TVWrap(x + 6, y + 2, width - 12, line, 1, rows, !i);
++		y += h;
++	}
++	if (base)
++	{
++		const char *action = COM_Parse(&layout);
++		if (*action)
++		{
++			char prompt[48];
++			SCR_BasePrompt(prompt, sizeof(prompt), frame, action);
++			int w = Q_min(width - TV_WEAPON_SPACE, (int)strlen(prompt) * 8 + 10);
++			int rows = (int)strlen(prompt) * 8 <= w - 10 ? 1 : 2;
++			int h = 10 * rows + 2;
++			int bottom = hud->y + hud->h - TV_BOTTOM_GAP - TV_BADGE_SIZE - 4;
++			Draw_Fill(x + 4, bottom - h, w, h, PP_UI_SURFACE);
++			SCR_TVWrap(x + 9, bottom - h + 2, w - 10, prompt, 1, rows, true);
++		}
++	}
++	return y - hud->y;
++}
++
++static void
+@@ -5913,14 +6031 @@ SCR_BaseHint(char *layout, const frame_t
+-
+-	const ss_local_player_t *slot = NULL;
+-	for (int i = 0; i < SS_MAX_LOCAL_PLAYERS; ++i)
+-	{
+-		const ss_local_player_t *s = SS_GetSlot(i);
+-		if (s && s->active && frame == (i ? &s->frame : &cl.frame))
+-		{
+-			slot = s;
+-			break;
+-		}
+-	}
+-	qboolean pad = slot ? slot->device_index >= 2 : Key_UsingGamepad();
+-	const char *use = SCR_UseHint(slot, pad, false);
+-	Com_sprintf(prompt, sizeof(prompt), "[%s] %s", use, action);
++	SCR_BasePrompt(prompt, sizeof(prompt), frame, action);
 --- a/src/client/cl_splitscreen.c
 +++ b/src/client/cl_splitscreen.c
 @@ -276,0 +277,11 @@ SS_DrawCompactString(int x, int y, const
@@ -78,7 +214,90 @@
 +		return;
 +	}
 +
-@@ -5613,0 +5649,28 @@ SS_DrawCompactSessionMenu(const ss_viewp
+@@ -3862,0 +3898,7 @@ SS_DrawViewportHUD(int slot_index)
++	qboolean tv = hud.w >= 288 && hud.h >= 210 && (hud.w != viewport->w || hud.h != viewport->h);
++	char *layout = slot_index == 0 ? cl.layout : slot->layout;
++	int header = tv && (ps->stats[STAT_LAYOUTS] & 1) ?
++		SCR_DrawTVSplitHeader(layout, frame, &hud) : 0;
++	int name_y = hud.y + header;
++	if (tv && !header && SCR_DrawObjective(ps, hud.x, hud.y + 4, hud.w, scale))
++		name_y += 30;
+@@ -3866 +3908 @@ SS_DrawViewportHUD(int slot_index)
+-	stat_y = viewport->y + margin + (int)(12 * name_scale);
++	stat_y = name_y + margin + (int)(12 * name_scale);
+@@ -3875 +3917 @@ SS_DrawViewportHUD(int slot_index)
+-		SS_DrawString(left_x, viewport->y + margin,
++		SS_DrawString(left_x, name_y + margin,
+@@ -3895,5 +3937,11 @@ SS_DrawViewportHUD(int slot_index)
+-	SCR_DrawSpruesHUD(ps, right_x, stat_y + 2 * row_step, scale, false);
+-	/* In a small split, keep the meter clear of Sprues and the reticle. */
+-	int badge_y = stat_y + 2 * row_step;
+-	if (viewport->w < 320 * scale ||
+-		(badge_y + 28 * scale >= viewport->y + viewport->h / 2 && viewport->w < 400 * scale))
++	/* The last pair of counters must end above the pickup and score lines,
++	 * including when a long direction takes a third line. */
++	float last_scale = scale;
++	if (tv)
++	{
++		int available = hud.y + hud.h - (header ? 62 : 54) - (stat_y + 2 * row_step);
++		last_scale = fminf(scale, fmaxf(.5f, available / 32.f));
++	}
++	qboolean long_balance = ps->stats[STAT_SPRUES_HIGH] || (unsigned short)ps->stats[STAT_SPRUES_LOW] >= 10000;
++	SCR_DrawSpruesHUD(ps, right_x, stat_y + 2 * row_step, last_scale, tv && hud.w < 320 && long_balance);
++	if (tv)
+@@ -3901 +3949,9 @@ SS_DrawViewportHUD(int slot_index)
+-		badge_y += row_step;
++		SCR_DrawTVLoadout(ps, slot_index, viewport);
++	}
++	else
++	{
++		int badge_y = stat_y + 2 * row_step;
++		if (viewport->w < 320 * scale ||
++			(badge_y + 28 * scale >= viewport->y + viewport->h / 2 && viewport->w < 400 * scale))
++			badge_y += row_step;
++		SCR_DrawLoadoutHUD(ps, slot_index, left_x, badge_y, scale);
+@@ -3903 +3958,0 @@ SS_DrawViewportHUD(int slot_index)
+-	SCR_DrawLoadoutHUD(ps, slot_index, left_x, badge_y, scale);
+@@ -3907,2 +3962,2 @@ SS_DrawViewportHUD(int slot_index)
+-		SCR_DrawHUDStat(right_x, stat_y + 3 * row_step, ps->stats[STAT_TIMER_ICON], "TM",
+-			ps->stats[STAT_TIMER], true, scale);
++		SCR_DrawHUDStat(tv ? left_x : right_x, stat_y + (tv ? 2 : 3) * row_step,
++			ps->stats[STAT_TIMER_ICON], "TM", ps->stats[STAT_TIMER], !tv, last_scale);
+@@ -3928,0 +3984,3 @@ SS_DrawViewportHUD(int slot_index)
++	/* Leave a separate bottom row for the TV loadout and selected item. */
++	ss_viewport_t messages = *viewport;
++	if (tv) messages.h -= header ? 48 : 28;
+@@ -3933,2 +3991,5 @@ SS_DrawViewportHUD(int slot_index)
+-		SS_DrawViewportStringAtBottom(viewport,
+-			cl.configstrings[ps->stats[STAT_PICKUP_STRING]], 0, false, scale);
++		const char *pickup = cl.configstrings[ps->stats[STAT_PICKUP_STRING]];
++		if (tv)
++			SS_DrawCompactString(left_x, messages.y + messages.h - 12, pickup, (hud.w - 56) / 8, false);
++		else
++			SS_DrawViewportStringAtBottom(&messages, pickup, 0, false, scale);
+@@ -3946 +4007 @@ SS_DrawViewportHUD(int slot_index)
+-		SS_DrawViewportStringAtBottom(viewport, line, 1, false,
++		SS_DrawViewportStringAtBottom(&messages, line, 1, false,
+@@ -3949,2 +4010,2 @@ SS_DrawViewportHUD(int slot_index)
+-	if (!handheld) SCR_DrawObjective(ps, viewport->x, viewport->y + 4, viewport->w, scale);
+-	SCR_DrawTeamScores(ps, viewport->x, viewport->y + viewport->h - (handheld ? 38 : Q_max(26, (int)(40 * scale))),
++	if (!handheld && !tv) SCR_DrawObjective(ps, viewport->x, viewport->y + 4, viewport->w, scale);
++	SCR_DrawTeamScores(ps, viewport->x, messages.y + messages.h - (handheld ? 38 : Q_max(26, (int)(40 * scale))),
+@@ -3978 +4039 @@ SS_DrawViewportHUD(int slot_index)
+-	if (ps->stats[STAT_LAYOUTS] & 1)
++	if (!header && (ps->stats[STAT_LAYOUTS] & 1))
+@@ -3980 +4041 @@ SS_DrawViewportHUD(int slot_index)
+-		SCR_DrawViewportLayout(slot_index == 0 ? cl.layout : slot->layout,
++		SCR_DrawViewportLayout(layout,
+@@ -3992 +4053 @@ SS_DrawViewportHUD(int slot_index)
+-		int ny = viewport->y + margin + (int)(14 * name_scale);
++		int ny = (tv ? name_y : viewport->y) + margin + (int)(14 * name_scale);
+@@ -4035,0 +4097 @@ SS_DrawViewportHUD(int slot_index)
++		const ss_viewport_t *tips = tv ? &hud : viewport;
+@@ -4037 +4099 @@ SS_DrawViewportHUD(int slot_index)
+-			viewport->x, viewport->y, viewport->w, viewport->h, (int)(42 * scale));
++			tips->x, tips->y, tips->w, tips->h, (int)(42 * scale));
+@@ -5613,0 +5676,28 @@ SS_DrawCompactSessionMenu(const ss_viewp
 +static void
 +SS_DrawTVSessionMenu(const ss_viewport_t *view, const ss_local_player_t *slot)
 +{
@@ -107,7 +326,7 @@
 +	SS_DrawTVText(x, bottom - 26, width, hint, exiting);
 +}
 +
-@@ -5643,0 +5707,9 @@ SS_DrawSessionOverlay(qboolean showing_w
+@@ -5643,0 +5734,9 @@ SS_DrawSessionOverlay(qboolean showing_w
 +		const ss_viewport_t safe = SCR_GameBirdHUDViewport(*viewport);
 +		qboolean tv = safe.w >= 240 && safe.h >= 180 &&
 +			(safe.w != viewport->w || safe.h != viewport->h);
@@ -117,7 +336,7 @@
 +				Draw_Fill(viewport->x, viewport->y, viewport->w, viewport->h, PP_UI_SURFACE);
 +			viewport = &safe;
 +		}
-@@ -5652 +5724,6 @@ SS_DrawSessionOverlay(qboolean showing_w
+@@ -5652 +5751,6 @@ SS_DrawSessionOverlay(qboolean showing_w
 -			if (compact)
 +			if (tv)
 +			{
@@ -125,10 +344,10 @@
 +					viewport->w - 16, status, true);
 +			}
 +			else if (compact)
-@@ -5668 +5745 @@ SS_DrawSessionOverlay(qboolean showing_w
+@@ -5668 +5772 @@ SS_DrawSessionOverlay(qboolean showing_w
 -			if ((compact) &&
 +			if ((compact || tv) &&
-@@ -5697,5 +5774,12 @@ SS_DrawSessionOverlay(qboolean showing_w
+@@ -5697,5 +5801,12 @@ SS_DrawSessionOverlay(qboolean showing_w
 -		Draw_Fill(viewport->x, viewport->y, viewport->w, viewport->h, 0);
 -		Draw_Fill(viewport->x + 12, viewport->y + 12,
 -			viewport->w - 24, viewport->h - 24, 8);
@@ -146,26 +365,26 @@
 +				viewport->w - 24, viewport->h - 24, 8);
 +			Draw_Fill(viewport->x + 16, viewport->y + 16,
 +				viewport->w - 32, viewport->h - 32, 0);
-@@ -5703,2 +5787,2 @@ SS_DrawSessionOverlay(qboolean showing_w
+@@ -5703,2 +5814,2 @@ SS_DrawSessionOverlay(qboolean showing_w
 -		SS_DrawCenteredStringInRect(viewport, viewport->y + (int)(28 * scale),
 -			SS_SlotDisplayName(slot), true, scale);
 +			SS_DrawCenteredStringInRect(viewport, viewport->y + (int)(28 * scale),
 +				SS_SlotDisplayName(slot), true, scale);
-@@ -5706,3 +5790,3 @@ SS_DrawSessionOverlay(qboolean showing_w
+@@ -5706,3 +5817,3 @@ SS_DrawSessionOverlay(qboolean showing_w
 -		for (item = 0; item < SS_SessionActionCount(slot); ++item)
 -		{
 -			y = viewport->y + (int)((58 + item * 18) * scale);
 +			for (item = 0; item < SS_SessionActionCount(slot); ++item)
 +			{
 +				y = viewport->y + (int)((58 + item * 18) * scale);
-@@ -5710,3 +5794,3 @@ SS_DrawSessionOverlay(qboolean showing_w
+@@ -5710,3 +5821,3 @@ SS_DrawSessionOverlay(qboolean showing_w
 -			SS_DrawCenteredStringInRect(viewport, y, SS_SessionActionLabel(slot, item),
 -				slot->menu_cursor == item, scale);
 -		}
 +				SS_DrawCenteredStringInRect(viewport, y, SS_SessionActionLabel(slot, item),
 +					slot->menu_cursor == item, scale);
 +			}
-@@ -5714,3 +5798,4 @@ SS_DrawSessionOverlay(qboolean showing_w
+@@ -5714,3 +5825,4 @@ SS_DrawSessionOverlay(qboolean showing_w
 -		SS_DrawCenteredStringInRect(viewport,
 -			viewport->y + viewport->h - (int)(42 * scale),
 -			SS_GetDeviceLabel(slot->device_index), false, scale);
@@ -173,7 +392,7 @@
 +				viewport->y + viewport->h - (int)(42 * scale),
 +				SS_GetDeviceLabel(slot->device_index), false, scale);
 +		}
-@@ -5738,3 +5823,4 @@ SS_DrawSessionOverlay(qboolean showing_w
+@@ -5738,3 +5850,4 @@ SS_DrawSessionOverlay(qboolean showing_w
 -			SS_DrawCenteredStringInRect(viewport,
 -				viewport->y + viewport->h - (int)(26 * scale),
 -				SS_GetExitPrompt(slot), false, scale);
@@ -181,15 +400,20 @@
 +				SS_DrawCenteredStringInRect(viewport,
 +					viewport->y + viewport->h - (int)(26 * scale),
 +					SS_GetExitPrompt(slot), false, scale);
-@@ -5742,2 +5828,2 @@ SS_DrawSessionOverlay(qboolean showing_w
+@@ -5742,2 +5855,2 @@ SS_DrawSessionOverlay(qboolean showing_w
 -			Draw_Fill(viewport->x + 28,
 -				viewport->y + viewport->h - (int)(14 * scale),
 +			int bar_y = viewport->y + viewport->h - (tv ? 8 : (int)(14 * scale));
 +			Draw_Fill(viewport->x + 28, bar_y,
-@@ -5749,2 +5835 @@ SS_DrawSessionOverlay(qboolean showing_w
+@@ -5749,2 +5862 @@ SS_DrawSessionOverlay(qboolean showing_w
 -				Draw_Fill(viewport->x + 28,
 -					viewport->y + viewport->h - (int)(14 * scale),
 +				Draw_Fill(viewport->x + 28, bar_y,
+--- a/src/client/cl_splitscreen.h
++++ b/src/client/cl_splitscreen.h
+@@ -97,0 +98,2 @@ ss_viewport_t SCR_GameBirdHUDViewport(ss
++void SCR_DrawTVLoadout(const player_state_t *ps, int slot, const ss_viewport_t *hud);
++int SCR_DrawTVSplitHeader(char *layout, const frame_t *frame, const ss_viewport_t *hud);
 --- /dev/null
 +++ b/src/client/cl_tv_bags.inc
 @@ -0,0 +1,250 @@
@@ -445,7 +669,7 @@
 +}
 --- /dev/null
 +++ b/src/client/cl_tv_shop.inc
-@@ -0,0 +1,237 @@
+@@ -0,0 +1,299 @@
 +/* A TV splits a 640x480 mode into short, sometimes narrow views. Keep
 + * text on whole 8x8 or 16x16 cells and window the rows around the cursor.
 + * Coordinates here are pixels in the player's already inset viewport. */
@@ -515,6 +739,63 @@
 +	out[i] = 0;
 +}
 +
++/* In a split view put the actual item portrait in the highlighted row.
++ * QM_SendLayout pads the name to a page-specific column. Keep the complete
++ * tier, status, price and affordability mark together on the second line. */
++static void
++SCR_TVShopOffer(int x, int y, int w, int h, qm_page_t page, const char *row,
++	const char *portrait)
++{
++	static const int name_width[QM_PAGE_COUNT] = {
++		[QM_PAGE_UPGRADES] = 20, [QM_PAGE_ZOMBIE_UPGRADES] = 20,
++		[QM_PAGE_RESUPPLY] = 13, [QM_PAGE_WEAPONS] = 26,
++		[QM_PAGE_PERKS] = 16, [QM_PAGE_ULTIMATES] = 16,
++		[QM_PAGE_MUTATIONS] = 17, [QM_PAGE_ZOMBIE_ULTIMATES] = 17,
++		[QM_PAGE_CAMPAIGN_PERKS] = 14, [QM_PAGE_CAMPAIGN_ULTIMATES] = 16
++	};
++	int side = h - 7;
++	SCR_TVArt(x + w - side, y + 3, side, side, portrait);
++	w -= side + 4;
++	char name[64], info[64];
++	int split = 2 + name_width[page];
++	if (name_width[page] && (int)strlen(row) > split && row[split] == ' ')
++	{
++		char field[32];
++		Q_strlcpy(field, row, split + 1);
++		SCR_TVRowText(name, sizeof(name), field);
++		SCR_TVRowText(info, sizeof(info), row + split + 1);
++		int n = (int)strlen(name), m = (int)strlen(info);
++		if (n && m && Q_max(n, m) * 8 <= w)
++		{
++			int scale = n * 16 <= w ? 2 : 1;
++			int detail = m * 16 <= w && scale == 2 ? 2 : 1;
++			/* Long upgrade names can use the spare space beside the price.
++			 * Keep native letter strokes and shrink the secondary text first. */
++			if (scale == 1)
++			{
++				int chars;
++				const char *next = SCR_CenterLine(name, w / 16, &chars);
++				if (*next && (int)strlen(next) * 16 + 8 + m * 8 <= w)
++				{
++					SCR_TVWrap(x, y + 2, w, name, 2, 2, true);
++					SCR_TVText(x + w - 8 * m, y + 24, 8 * m, info, 1, false);
++					return;
++				}
++			}
++			int top = y + (h - 8 * (scale + detail) - 3) / 2;
++			SCR_TVText(x, top, w, name, scale, true);
++			SCR_TVText(x, top + 8 * scale + 3, w, info, detail, false);
++			return;
++		}
++	}
++	/* Action labels and older unpadded packets are free-form. */
++	SCR_TVRowText(name, sizeof(name), row);
++	int scale = (int)strlen(name) * 16 <= w ? 2 : 1;
++	int lines = (int)strlen(name) * 8 * scale <= w ? 1 : 2;
++	int text_h = (8 * scale + 2) * lines - 2;
++	SCR_TVWrap(x, y + (h - text_h) / 2, w, name, scale, lines, true);
++}
++
 +static void
 +SCR_TVShop(const quartermaster_panel_t *p, int x, int y, int w, int h, qboolean pad,
 +	const char *balance, const char *portrait, const char *tier)
@@ -558,8 +839,7 @@
 +	int header = tall ? 55 : 39;
 +	int footer = tall ? 110 : 74;
 +	int list_h = h - header - footer;
-+	int art_w = w >= 480 && *portrait ? Q_min(w / 3, list_h + 16) : 0;
-+	if (p->page == QM_PAGE_BAGS && !art_w) art_w = Q_min(w / 4, list_h - 8);
++	int art_w = tall && w >= 480 && *portrait ? Q_min(w / 3, list_h + 16) : 0;
 +	int list_w = inner - art_w;
 +	int left = x + inset;
 +	int bottom = y + h;
@@ -583,10 +863,16 @@
 +		qboolean focus = i == selected;
 +		int height = focus ? focus_h : stride;
 +		int text_w = list_w - 16;
-+		char line[64];
-+		SCR_TVRowText(line, sizeof(line), rows[i]->text);
 +		Draw_Fill(left, row_y, list_w - 5, height - 1, focus ? PP_UI_FOCUS : PP_UI_ROW);
 +		if (focus) Draw_Fill(left, row_y, 3, height - 1, PP_UI_BRASS);
++		if (focus && !art_w && *portrait && rows[i] != &p->ready)
++		{
++			SCR_TVShopOffer(left + 6, row_y, list_w - 12, height - 1, p->page, rows[i]->text, portrait);
++			row_y += height;
++			continue;
++		}
++		char line[64];
++		SCR_TVRowText(line, sizeof(line), rows[i]->text);
 +		int scale = (focus || stride >= 20) && (int)strlen(line) * 16 <= text_w ? 2 : 1;
 +		int lines = 1;
 +		if (focus && scale == 1)
@@ -707,9 +993,9 @@
 +			tv_pixels && strlen(hint) * glyph > (size_t)width ? 1 : scale, true);
 --- /dev/null
 +++ b/tests/screen_image/run_tv_menu_tests.sh
-@@ -0,0 +1,18 @@
+@@ -0,0 +1,19 @@
 +#!/bin/sh
-+# Exercise the real TV menu renderers without changing the current display.
++# Exercise the TV menus and split HUD without changing the current display.
 +set -eu
 +cd "$(dirname "$0")/../.."
 +out=$(mktemp -d)
@@ -726,6 +1012,7 @@
 +build_and_run tv_shop src/common/pp_rules.c
 +build_and_run tv_bags src/common/pp_rules.c
 +build_and_run tv_pause src/client/menu/menu.c src/client/cl_screen.c
++build_and_run tv_loadout src/common/pp_rules.c
 --- /dev/null
 +++ b/tests/screen_image/tv_bags_test.c
 @@ -0,0 +1,49 @@
@@ -778,6 +1065,301 @@
 + }
 + printf("TV collection page bounds and integer text %d layouts passed\n",nruns);
 +}
+--- /dev/null
++++ b/tests/screen_image/tv_loadout_test.c
+@@ -0,0 +1,292 @@
++/* Exercise a complete TV split pass. The server sends basehint as an
++ * overlay after the HUD, so testing either drawing function alone misses
++ * the shop prompt covering the meter and directions covering health. */
++#include "../../src/client/cl_screen.c"
++#include "../../src/client/cl_splitscreen.c"
++#include <assert.h>
++
++client_static_t cls;
++client_state_t cl;
++viddef_t viddef;
++centity_t *cl_entities;
++int cl_numentities;
++entity_state_t cl_parse_entities[MAX_PARSE_ENTITIES];
++char *keybindings[K_LAST];
++static cvar_t zero, one = {.value = 1};
++cvar_t *crosshair_scale = &one, *crosshair = &one;
++cvar_t *cl_paused = &zero, *cl_timedemo = &zero;
++
++static const char *const icons[] = {
++	"i_health", "a_bullets", "a_grenades", PP_SPRUES_ICON, "w_blaster", "i_jacketarmor", "p_quad"
++};
++
++typedef struct
++{
++	int stats, badges, bars, hooks, reticles, last_y, used;
++	char text[512];
++} view_trace_t;
++
++static view_trace_t views[SS_MAX_LOCAL_PLAYERS];
++static int players, checked;
++static qboolean deathmatch;
++static byte pixels[480][640];
++enum { PANEL = 1, GLYPH, ICON, BAR };
++
++/* The surface behind a label and the bar behind its progress fill are
++ * intentional. A later overlay may never paint over an icon or glyph. */
++static int
++record_box(int x, int y, int w, int h, int kind)
++{
++	int seat = (y >= 240 ? (players == 2 ? 1 : 2) : 0) + (players > 2 && x >= 320);
++	assert(seat < players && w > 0 && h > 0);
++	assert(x >= 32 && x + w <= 608 && y >= 24 && y + h <= 456);
++	assert(y + h <= 239 || y >= 241);
++	assert(players == 2 || x + w <= 319 || x >= 321);
++	for (int j = y; j < y + h; ++j)
++		for (int i = x; i < x + w; ++i)
++		{
++			int old = pixels[j][i];
++			if (old && !(old == PANEL && (kind == GLYPH || kind == BAR)))
++			{
++				fprintf(stderr, "%dp P%d collision at %d,%d, layer %d over %d\n",
++					players, seat + 1, i, j, kind, old);
++				abort();
++			}
++			pixels[j][i] = kind;
++		}
++	return seat;
++}
++
++static void
++check_bottom(int seat, int y, int height)
++{
++	int bottom = ss_state.viewports[seat].y == 0 ? 240 : 456;
++	int gap = bottom - (y + height);
++	assert(gap >= 4 && gap <= 10);
++}
++
++void
++Draw_Fill(int x, int y, int w, int h, int color)
++{
++	/* Full-screen dividers and the unoccupied fourth seat. */
++	if (color == 8 && (w == 640 || h == 480)) return;
++	if (players == 3 && x == 320 && y == 240 && w == 320 && h == 240) return;
++	if (color == PP_UI_SURFACE)
++		record_box(x, y, w, h, PANEL);
++	else if (color == PP_UI_EDGE)
++	{
++		int seat = record_box(x, y, w, h, BAR);
++		assert(w >= 8 * 8 && h >= 2);
++		check_bottom(seat, y, h);
++		views[seat].bars++;
++	}
++	/* Rank marks, panel trim and progress fill deliberately overlap. */
++}
++
++void
++Draw_GetPicSize(int *w, int *h, const char *name)
++{
++	if (!strncmp(name, "num_", 4)) { *w = 16; *h = 24; }
++	else if (!strcmp(name, "ch1")) *w = *h = 16;
++	else *w = *h = 32;
++}
++
++void
++Draw_StretchPic(int x, int y, int w, int h, const char *name)
++{
++	int seat = record_box(x, y, w, h, ICON);
++	view_trace_t *trace = &views[seat];
++	const ss_viewport_t *v = &ss_state.viewports[seat];
++	for (int i = 0; i < ARRLEN(icons); ++i)
++		if (!strcmp(name, icons[i])) trace->stats |= 1 << i;
++	if (!strcmp(name, "ch1"))
++	{
++		assert(x + w / 2 == v->x + v->w / 2 && y + h / 2 == v->y + v->h / 2);
++		trace->reticles++;
++	}
++	if (!strncmp(name, "pp_", 3))
++	{
++		check_bottom(seat, y, h);
++		if (!trace->badges) assert(x - (v->x ? v->x : 32) <= 10);
++		if (!strcmp(name, "pp_perk_hook.png")) trace->hooks++;
++		trace->badges++;
++	}
++}
++
++void
++Draw_PicScaled(int x, int y, const char *name, float scale)
++{
++	int w, h;
++	Draw_GetPicSize(&w, &h, name);
++	Draw_StretchPic(x, y, w * scale, h * scale, name);
++}
++
++void
++Draw_CharScaled(int x, int y, int c, float scale)
++{
++	assert(scale == 1);
++	view_trace_t *trace = &views[record_box(x, y, 8, 8, GLYPH)];
++	assert(trace->used + 2 < sizeof(trace->text));
++	if (trace->used && trace->last_y != y) trace->text[trace->used++] = ' ';
++	trace->last_y = y;
++	trace->text[trace->used++] = c & 127;
++}
++
++void
++DrawStringScaled(int x, int y, const char *text, float scale)
++{
++	for (; *text; x += 8 * scale, ++text) Draw_CharScaled(x, y, *text, scale);
++}
++
++void
++DrawAltStringScaled(int x, int y, const char *text, float scale)
++{
++	DrawStringScaled(x, y, text, scale);
++}
++
++enum { BARRACKS, TERMINAL, DEPLOY, PICKUP, TIMED_PICKUP, MATCH };
++
++static void
++test_screen(int scenario, int perks, int charge)
++{
++	const char *title = scenario == DEPLOY ? "Deploy to the garden" :
++		scenario == TIMED_PICKUP ? "Operation complete" : "Meet the General";
++	const char *directions = scenario == BARRACKS ?
++		"Follow the gold line to Briefing" : scenario == TIMED_PICKUP ?
++		"Right to finish demo, left to train" : "Leave the barracks and turn right";
++	const char *action = scenario == BARRACKS ? "" : "Shop with Sprues";
++	qboolean hints = scenario != PICKUP && scenario != MATCH;
++	qboolean pickup = scenario == PICKUP || scenario == TIMED_PICKUP;
++	qboolean timer = scenario == TIMED_PICKUP;
++	deathmatch = scenario == MATCH;
++	memset(views, 0, sizeof(views));
++	memset(pixels, 0, sizeof(pixels));
++	ss_state.session_active = true;
++	ss_state.requested_players = players;
++	for (int i = 0; i < players; ++i)
++	{
++		ss_local_player_t *slot = &ss_state.slots[i];
++		slot->active = slot->snapshot_valid = true;
++		slot->local_index = slot->playernum = i;
++		slot->device_index = i + 2;
++		slot->connection_state = ca_active;
++		frame_t *f = i ? &slot->frame : &cl.frame;
++		f->valid = true;
++		short *a = f->playerstate.stats;
++		memset(a, 0, sizeof(f->playerstate.stats));
++		a[STAT_HEALTH_ICON] = 1; a[STAT_HEALTH] = 100;
++		a[STAT_AMMO_ICON] = 2; a[STAT_AMMO] = 50;
++		a[STAT_GRENADE_ICON] = 3; a[STAT_GRENADES] = 15;
++		a[STAT_SPRUES_ICON] = 4; a[STAT_SPRUES_LOW] = 23456;
++		a[STAT_SELECTED_ICON] = 5;
++		a[STAT_ARMOR_ICON] = 6; a[STAT_ARMOR] = 100;
++		if (timer) { a[STAT_TIMER_ICON] = 7; a[STAT_TIMER] = 12; }
++		if (pickup) a[STAT_PICKUP_STRING] = CS_ITEMS + 1;
++		a[STAT_DM_ULTIMATE] = ULT_HARD_SHELL;
++		a[STAT_DM_CHARGE] = charge;
++		if (deathmatch)
++		{
++			a[STAT_LAYOUTS] = LAYOUT_DEATHMATCH;
++			a[STAT_DM_PERKS] = (1 << PERK_COUNT) - 1;
++			a[STAT_FRAGS] = 3;
++		}
++		else
++		{
++			for (int rank = 1; rank <= perks; ++rank)
++				a[STAT_CAMPAIGN_RANKS] |= rank << (2 * (rank - 1));
++			a[STAT_DM_PERKS] = 1 << PERK_GRAPPLING_HOOK;
++			if (hints)
++			{
++				a[STAT_LAYOUTS] = 1;
++				Com_sprintf(i ? slot->layout : cl.layout, sizeof(cl.layout),
++					"basehint \"%s\" \"%s\" \"%s\"", title, directions, action);
++			}
++		}
++	}
++	SS_DrawGameplayHUD();
++	for (int i = 0; i < players; ++i)
++	{
++		const view_trace_t *trace = &views[i];
++		int stat_count = ARRLEN(icons) - !timer;
++		assert(trace->stats == (1 << stat_count) - 1);
++		assert(trace->bars == 1 && trace->reticles == 1 && trace->hooks == 1);
++		assert(trace->badges == (deathmatch ? PERK_COUNT + 1 : perks + 2));
++		if (hints)
++		{
++			assert(strstr(trace->text, title) && strstr(trace->text, directions));
++			if (*action) assert(strstr(trace->text, i < 3 ? "[West] Shop with Sprues" : "[Mod] Shop with Sprues"));
++		}
++		if (pickup) assert(strstr(trace->text, "Super Shotgun"));
++		if (!charge) assert(strstr(trace->text, "ULT  0%"));
++		if (charge == 47) assert(strstr(trace->text, "ULT  47%"));
++		if (charge == 100) assert(strstr(trace->text, "READY L+R"));
++		if (charge < 0) assert(strstr(trace->text, "ON  5s"));
++		checked++;
++	}
++}
++
++int
++main(void)
++{
++	static const int charges[] = {0, 47, 100, -5};
++	setenv("GAMEBIRD_TV_MODE", "1", 1);
++	viddef.width = 640;
++	viddef.height = 480;
++	cls.state = ca_active;
++	cls.realtime = 1024;
++	cl.refresh_prepped = scr_initialized = true;
++	r_hudscale = scr_gamebird_hud = &one;
++	keybindings[K_BTN_NORTH] = "+gb_modifier";
++	for (int i = 0; i < ARRLEN(icons); ++i)
++		Q_strlcpy(cl.configstrings[CS_IMAGES + i + 1], icons[i], MAX_QPATH);
++	Q_strlcpy(cl.configstrings[CS_ITEMS + 1], "Super Shotgun", MAX_QPATH);
++	for (players = 2; players <= 4; ++players)
++		for (int c = 0; c < ARRLEN(charges); ++c)
++		{
++			for (int perks = 1; perks <= CP_SLOTS; ++perks)
++				for (int scenario = BARRACKS; scenario <= TIMED_PICKUP; ++scenario)
++					test_screen(scenario, perks, charges[c]);
++			test_screen(MATCH, 0, charges[c]);
++		}
++	printf("%d TV split views passed with perks, charge meter, objectives and prompts\n", checked);
++	return 0;
++}
++
++/* Only drawing is under test. No live input, audio, network or 3D renderer. */
++void Com_DPrintf(const char *fmt, ...) {}
++void Com_Printf(const char *fmt, ...) {}
++void Com_Error(int code, const char *fmt, ...) { abort(); }
++void Draw_SetUIOpacity(float opacity) {}
++void Draw_StretchPicBlended(int x, int y, int w, int h, const char *name) { abort(); }
++float Cvar_VariableValue(const char *name) { return !strcmp(name, deathmatch ? "deathmatch" : "coop"); }
++qboolean Key_UsingGamepad(void) { return true; }
++qboolean Key_IsGameBirdPad(int pad) { return pad < 3; }
++char *Key_KeynumToString(int key) { return "E"; }
++char *Key_KeynumToString_Joy(int key, int pad) { return "West"; }
++const char *CL_UltimateHint(int slot) { return "L+R"; }
++const char *M_ArrivalLine(void) { return NULL; }
++struct sfx_s *S_RegisterSound(const char *name) { return NULL; }
++void S_StartSound(vec3_t origin, int entnum, int channel, struct sfx_s *sfx, float vol, float att, float ofs) {}
++qboolean CL_ScoresHeld(void) { return false; }
++qboolean CL_ScoresReleased(void) { return false; }
++const player_state_t *CL_PreviousPlayerState(const frame_t *frame, const frame_t *frames) { return &frame->playerstate; }
++float CalcFov(float fov, float w, float h) { return 75; }
++float CL_AdaptFov(float fov, float w, float h) { return 95; }
++void CL_ApplyMountView(refdef_t *view, const frame_t *frame, const entity_state_t *entities) { abort(); }
++void CL_ApplyHelicopterView(refdef_t *view, const frame_t *frame, const entity_state_t *entities,
++	const centity_t *bodies, int count, int playernum, float lerp, const vec3_t input) { abort(); }
++void CL_ApplyGroundVehicleView(refdef_t *view, const frame_t *frame, const player_state_t *previous,
++	const entity_state_t *entities, float lerp, const vec3_t input) { abort(); }
++void CL_TankReticleOffset(const refdef_t *view, const frame_t *frame, const player_state_t *previous,
++	const entity_state_t *entities, float lerp, const vec3_t input, float *x, float *y) { abort(); }
++qboolean CL_IsKnifeEquipped(const player_state_t *ps) { return false; }
++qboolean CL_UsesModelADS(const player_state_t *ps) { return false; }
++qboolean CL_KeepsADSCrosshair(const player_state_t *ps) { return false; }
++qboolean CL_IsSniperEquipped(const player_state_t *ps) { return false; }
++const clientinfo_t *CL_ColorClientinfo(int playernum) { return NULL; }
++const char *CL_PlayerADSPic(const clientinfo_t *ci, const char *base_pic) { return NULL; }
++struct image_s *Draw_FindPic(const char *name) { return NULL; }
++float CL_ScopeMaskProgress(void) { return 0; }
++const pp_ladder_aim_t *CL_ViewLadderAim(int i) { return NULL; }
++void CL_Feedback_Draw(int i, const frame_t *frame, const refdef_t *camera,
++	const centity_t *entities, int count, float lerp, float scale) {}
 --- /dev/null
 +++ b/tests/screen_image/tv_pause_test.c
 @@ -0,0 +1,67 @@
@@ -850,7 +1432,7 @@
 +}
 --- /dev/null
 +++ b/tests/screen_image/tv_shop_test.c
-@@ -0,0 +1,194 @@
+@@ -0,0 +1,253 @@
 +/* Run the real shop and bag decoders and drawing code at the TV's output
 + * resolution. The optional trace feeds the visual test renderer. */
 +#include "../../src/client/cl_screen.c"
@@ -864,6 +1446,12 @@
 +static int errors, count, players, slot, page, x0, sy0, x1, sy1;
 +static unsigned char busy[480][640];
 +static int checked;
++/* Inspect the highlighted item only, so a price or icon elsewhere in
++ * the panel cannot satisfy the selected-row checks. */
++static struct {
++    int x, y, right, bottom, icons, icon_left, text_right, length, prev_y;
++    char text[128], picture[MAX_QPATH];
++} selected;
 +
 +static void fail(const char *why, int x, int y, int w, int h)
 +{
@@ -877,18 +1465,41 @@
 +void Draw_Fill(int x, int y, int w, int h, int c)
 +{
 +    if (x < x0 || x+w > x1 || y < sy0 || y+h > sy1) fail("fill outside viewport",x,y,w,h);
++    if (c == PP_UI_FOCUS && page < 0 && page != -7)
++    {
++        selected.x = x; selected.y = y;
++        selected.right = x+w; selected.bottom = y+h;
++    }
 +    if (trace) fprintf(trace,"F %d %d %d %d %d\n",x,y,w,h,c);
 +}
 +void Draw_StretchPic(int x, int y, int w, int h, const char *name)
 +{
 +    if (x < x0 || x+w > x1 || y < sy0 || y+h > sy1) fail("art outside viewport",x,y,w,h);
++    if (players > 1 && selected.right && x >= selected.x && x+w <= selected.right &&
++        y >= selected.y && y+h <= selected.bottom)
++    {
++        selected.icons++;
++        selected.icon_left = x;
++        Q_strlcpy(selected.picture,name,sizeof(selected.picture));
++        if (x + w < selected.right - 14 || w < 20 || h < 20)
++            fail("small or misaligned selected portrait",x,y,w,h);
++    }
 +    if (trace) fprintf(trace,"P %d %d %d %d %s\n",x,y,w,h,name);
 +}
 +void Draw_PicScaled(int x, int y, const char *name, float s) { Draw_StretchPic(x,y,32*s,32*s,name); }
 +void Draw_CharScaled(int x, int y, int c, float s)
 +{
-+    if ((c & 127)==32) return;
 +    int d = (int)(8*s);
++    if (selected.right && y >= selected.y && y+d <= selected.bottom)
++    {
++        selected.text_right = Q_max(selected.text_right, x+d);
++        if (selected.length && selected.prev_y != y && selected.length < (int)sizeof(selected.text)-1)
++            selected.text[selected.length++] = ' ';
++        selected.prev_y = y;
++        if (selected.length < (int)sizeof(selected.text)-1)
++            selected.text[selected.length++] = c & 127;
++    }
++    if ((c & 127)==32) return;
 +    if (s<1 || s!=(int)s) fail("non-native font",x,y,d,d);
 +    if (x < Q_max(32,x0) || y < Q_max(24,sy0) || x+d > Q_min(x1,608) || y+d > Q_min(sy1,456))
 +        fail("text outside TV safe area",x,y,d,d);
@@ -929,6 +1540,23 @@
 +        "Health", "Armor", "Light", "Heavy", "Shells", "Sniper", "40mm",
 +        "Grenades", "Mines", "Rockets", "Napalm", "Mortar"
 +    };
++    if (which <= -11)
++    {
++        static const char *const upgrades[] = {
++            "Reinforced Body", "Reinforced Vest", "Bandolier", "Demolition Pouch", "Heavy Ordnance Pack"
++        };
++        Q_strlcpy(layout, "quartermaster qmup 00000 xv 16 yv 32 string2 \"0 Sprues\" "
++            "yv 44 string \"Earned 0 combat + 0 found\" ",size);
++        for (int i=0; i<ARRLEN(upgrades); i++)
++        {
++            int focus = i == -11-which;
++            Q_strlcat(layout,va("yv %d %s \"%c %-20s %3s>%-3s %4d *\" ",
++                78 + 13*i, focus ? "string2" : "string", focus ? '>' : ' ', upgrades[i], "0", "I", 100),size);
++        }
++        Q_strlcat(layout,"yv 155 string \"Capacity    100 -> 125\" yv 167 string \"+25 health on purchase\" "
++            "yv 192 string \"  Close\" yv 206 string \"* Need more Sprues\" qmweapons qmlocker qmkit ",size);
++        return;
++    }
 +    if (which==-7)
 +    {
 +        Q_strlcpy(layout, "quartermaster qmscores xv 16 yv 15 string2 \"SCORES   8/16 READY   5520 Sprues\" "
@@ -1004,6 +1632,7 @@
 +    x0 = seat % (640/width) * width; x1=x0+width;
 +    sy0 = seat / (640/width) * height; sy1=sy0+height;
 +    memset(busy,0,sizeof(busy)); count=0;
++    memset(&selected,0,sizeof(selected));
 +    if (page<=-7) server_page(layout,sizeof(layout),page);
 +    else if (page<0)
 +        snprintf(layout,sizeof(layout),"quartermaster %s",shop[-page-1]);
@@ -1017,6 +1646,18 @@
 +    }
 +    SCR_DrawQuartermaster(layout,&cl.frame,&cl.qm_purchase,x0,sy0,width,height,pad);
 +    if (!count) fail("empty page",x0,sy0,width,height);
++    if (n > 1 && page < 0 && page != -7)
++    {
++        int has_art = page != -5 && page != -6 && page != -10;
++        if (selected.icons != has_art) fail("wrong inline icon count",selected.x,selected.y,0,0);
++        if (selected.icons && selected.text_right >= selected.icon_left)
++            fail("text enters portrait",selected.text_right,selected.y,0,0);
++        if (page <= -11 && !strstr(selected.text, "0>I 100 *"))
++            fail("lost tier, price or star",selected.x,selected.y,0,0);
++        if (page == -11 && (strcmp(selected.picture,"pp_qm_body_1.jpg") ||
++            !strstr(selected.text,"Reinforced Body")))
++            fail("missing Reinforced Body name or tier I art",selected.x,selected.y,0,0);
++    }
 +    checked++;
 +}
 +
@@ -1029,14 +1670,14 @@
 +    hud.value=1; r_hudscale=scr_gamebird_hud=&hud;
 +    cl.frame.playerstate.stats[STAT_LAYOUTS]=LAYOUT_QUARTERMASTER|LAYOUT_LOCAL_SHOP;
 +    quartermaster_intro.skipped=true;
-+    int cases[]={-1,1,-2,8,0,BAG_WALL,BAG_ARMORY,BAG_STYLE,-3,-4,-5,-6,
-+        BAG_WALL+13,BAG_ARMORY+13,BAG_DONE,BAG_TOTAL+1,-7,-8,-9,-10};
-+    for(int n=1;n<=4;n*=2)
++    int cases[]={-11,1,-2,8,0,BAG_WALL,BAG_ARMORY,BAG_STYLE,-3,-4,-5,-6,
++        BAG_WALL+13,BAG_ARMORY+13,BAG_DONE,BAG_TOTAL+1,-7,-8,-9,-10,-1,-12,-13,-14,-15};
++    for(int n=1;n<=4;n++)
 +    {
 +        if(argc==2) trace=stdout;
 +        for(int i=0;i<ARRLEN(cases);i+=n) {
 +            if(trace) fprintf(trace,"B %d %d\n",n,i);
-+            for(int seat=0;seat<n;seat++) draw(n,seat,cases[i+seat],1);
++            for(int seat=0;seat<n;seat++) draw(n,seat,cases[(i+seat)%ARRLEN(cases)],1);
 +        }
 +        trace=NULL;
 +        for(int seat=0;seat<n;seat++) for(int i=0;i<ARRLEN(cases);i++)

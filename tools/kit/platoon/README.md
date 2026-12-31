@@ -23,7 +23,7 @@ bash tools/kit/platoon/build-arm.sh
 sha256sum ../quake2
 ```
 
-The trial binary SHA-256 is `380ce0a30fe4927ccab7c90fa276bf14ec25d54b03806ef9dfbd23743c458c0e`. To build directly from the pinned upstream revision, start with a clean checkout and apply the three patches in order from its root.
+The trial binary SHA-256 is `4b4e9851928645865987bd2a8dd98c9f3aed194762116bfe21e5ee59fa585e60`. To build directly from the pinned upstream revision, start with a clean checkout and apply the three patches in order from its root.
 
 ```sh
 patch -F0 -p1 < "$PATCH_DIR/physical-buttons.patch"
@@ -54,6 +54,13 @@ handheld display, sound, and controls at 240×240 with HDMI disconnected.
 
 In each split layout, open Quartermaster, Collection and the pause menu.
 Check prices, currency, tabs, prompts and the last row while scrolling.
+Select Reinforced Body and check its tier portrait on the right of the
+highlighted offer. Try an unaffordable upgrade and check the price and star.
+In the barracks, stand by the shop with a perk and an ultimate equipped.
+The direction banner should sit above each player's name and health.
+The badges and charge meter should line up at the bottom left, below the
+shop prompt and clear of the selected weapon. Check a pickup and a full
+charge, then switch to a two-player split and repeat.
 Open Options and verify the name grid and button assignments. The HDMI
 layouts use whole-pixel font scaling and keep text inside each player's
 visible area. Run `sh tests/screen_image/run_tv_menu_tests.sh` from the
