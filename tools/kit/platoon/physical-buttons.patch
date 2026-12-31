@@ -1,0 +1,299 @@
+--- a/packaging/gamebird/gamebird.cfg
++++ b/packaging/gamebird/gamebird.cfg
+@@ -22 +22 @@ set cl_gamebird_autolevel "1"
+-// The handheld's physical north/east buttons report SDL west/north.
++// Physical A (east), B (south), X (north), Y (west) report SDL south, east, west, north.
+--- a/packaging/gamebird/README.md
++++ b/packaging/gamebird/README.md
+@@ -46 +46 @@ The second November 11 update enables th
+-north/east ADS and modifier actions, adds modifier + up for F1 help/objectives,
++north/west ADS and modifier actions, adds modifier + up for F1 help/objectives,
+@@ -116,4 +116,4 @@ shell's exclusive controller grab before
+-| SDL A | Fire |
+-| SDL B | Jump |
+-| Physical north (SDL X / west) | Hold to aim down sights |
+-| Physical east (SDL Y / north) | Modifier / Use (grab or release a ladder, board a vehicle) |
++| Physical east (A / SDL south) | Fire |
++| Physical south (B / SDL east) | Jump |
++| Physical north (X / SDL west) | Hold to aim down sights |
++| Physical west (Y / SDL north) | Modifier / Use (grab or release a ladder, board a vehicle) |
+@@ -132,2 +132,3 @@ suppresses D-pad movement/looking while
+-The native game uses SDL button names, which differ from physical positions
+-on this handheld. The profile swaps ADS/modifier to match those positions.
++Bindings use SDL button names. On GameBird Controls the hints and binding
++menus show the physical directions printed in the table, including after a
++remap. External pads retain their own button labels.
+--- a/src/client/cl_keyboard.c
++++ b/src/client/cl_keyboard.c
+@@ -60,0 +61 @@ static int key_input_gamepad = -1;
++static int key_menu_gamepad = -1;
+@@ -904,3 +905,16 @@ Key_KeynumToString(int keynum)
+-/*
+- * Same as Key_KeynumToString(), but for joystick/gamepad buttons.
+- */
++/* Use the SDL device, never the HUD size, to identify the built-in pad.
++ * Menus can be driven by a different pad from the current player. */
++qboolean
++Key_IsGameBirdPad(int pad)
++{
++	if (pad == -1)
++	{
++		pad = cls.key_dest == key_menu && key_menu_gamepad >= 0 ?
++			key_menu_gamepad : key_input_gamepad;
++		if (pad < 0)
++			pad = 0;
++	}
++	return !strcmp(IN_GetDetectedGamepadName(pad), "GameBird Controls");
++}
++
++/* Display labels only. Key_KeynumToString still writes logical SDL bind names. */
+@@ -908 +922 @@ char *
+-Key_KeynumToString_Joy(int key)
++Key_KeynumToString_Joy(int key, int pad)
+@@ -928,0 +943,7 @@ Key_KeynumToString_Joy(int key)
++	if (key <= K_BTN_NORTH && Key_IsGameBirdPad(pad))
++	{
++		/* SDL A, B, X, Y on the GamePi13. */
++		static char *const physical[] = {"East", "South", "North", "West"};
++		return physical[key - K_BTN_SOUTH];
++	}
++
+@@ -1511 +1532 @@ CL_UltimateHint(int local_player)
+-		const char *name = Key_KeynumToString_Joy(key);
++		const char *name = Key_KeynumToString_Joy(key, slot ? slot->device_index - 2 : -1);
+@@ -1560,0 +1582,2 @@ Key_Event(int key, qboolean down, qboole
++		if (down && cls.key_dest == key_menu)
++			key_menu_gamepad = key_event_gamepad_index;
+@@ -1949,0 +1973,2 @@ Key_SetInputGamepad(int gamepad_index)
++	if (cls.key_dest != key_menu)
++		key_menu_gamepad = -1;
+@@ -1978,0 +2004,2 @@ Key_ClearGamepadStates(int gamepad_index
++	if (key_menu_gamepad == gamepad_index)
++		key_menu_gamepad = -1;
+--- a/src/client/cl_matchhud.inc
++++ b/src/client/cl_matchhud.inc
+@@ -412 +412 @@ static int SCR_TipBindingKey(const ss_lo
+-static const char *SCR_TipKeyName(int key);
++static const char *SCR_TipKeyName(const ss_local_player_t *slot, int key);
+@@ -476 +476 @@ SCR_MatchRespawnRow(const match_death_t
+-			fire < 0 ? "FIRE" : SCR_TipKeyName(fire), key_size);
++			fire < 0 ? "FIRE" : SCR_TipKeyName(slot, fire), key_size);
+--- a/src/client/cl_screen.c
++++ b/src/client/cl_screen.c
+@@ -2280,0 +2281,8 @@ static qboolean
++SCR_GameBirdPad(const ss_local_player_t *slot, qboolean gamepad)
++{
++	return gamepad && Key_IsGameBirdPad(slot ? slot->device_index - 2 : -1);
++}
++
++static const char *SCR_UseHint(const ss_local_player_t *slot, qboolean pad, qboolean jump);
++
++static qboolean
+@@ -2333 +2341,2 @@ SCR_DrawRescueHUD(const player_state_t *
+-				hint = progress ? "REVIVING" :
++				hint = progress ? "REVIVING" : SCR_GameBirdPad(slot, gamepad) ?
++					va("Hold %s", SCR_UseHint(slot, gamepad, false)) :
+@@ -5765,0 +5775 @@ SCR_TipBindingKey(const ss_local_player_
++	qboolean builtin = SCR_GameBirdPad(slot, gamepad);
+@@ -5768,0 +5779,4 @@ SCR_TipBindingKey(const ss_local_player_
++		/* The default profile also binds triggers and sticks for external pads. */
++		if (builtin && !((key >= K_BTN_SOUTH && key <= K_BTN_BACK) ||
++			key == K_BTN_START || (key >= K_SHOULDER_LEFT && key <= K_DPAD_RIGHT)))
++			continue;
+@@ -5793 +5807 @@ static const char *
+-SCR_TipKeyName(int key)
++SCR_TipKeyName(const ss_local_player_t *slot, int key)
+@@ -5804 +5818 @@ SCR_TipKeyName(int key)
+-		const char *name = Key_KeynumToString_Joy(key);
++		const char *name = Key_KeynumToString_Joy(key, slot ? slot->device_index - 2 : -1);
+@@ -5830 +5844 @@ SCR_TipKeyName(int key)
+-			return key >= K_JOY_FIRST_BTN ? Key_KeynumToString_Joy(key) : Key_KeynumToString(key);
++			return key >= K_JOY_FIRST_BTN ? Key_KeynumToString_Joy(key, slot ? slot->device_index - 2 : -1) : Key_KeynumToString(key);
+@@ -5833,0 +5848,25 @@ SCR_TipKeyName(int key)
++/* The handheld uses the modifier for Use, or modifier + Jump in a vehicle.
++ * Prefer a direct per-player Use binding when someone has assigned one. */
++static const char *
++SCR_UseHint(const ss_local_player_t *slot, qboolean pad, qboolean jump)
++{
++	int use = SCR_TipBindingKey(slot, pad, "+use", pad ? K_BTN_WEST : 'e');
++	if (SCR_GameBirdPad(slot, pad))
++	{
++		int mod = SCR_TipBindingKey(slot, pad, "+gb_modifier", K_BTN_NORTH);
++		if (mod >= 0 && (use < 0 || !SS_PadBindingOverride(slot, use)))
++		{
++			if (!jump)
++				return SCR_TipKeyName(slot, mod);
++			int up = SCR_TipBindingKey(slot, pad, "+moveup", K_BTN_EAST);
++			static char combo[48];
++			Com_sprintf(combo, sizeof(combo), "%s + %s", SCR_TipKeyName(slot, mod),
++				up < 0 ? "Jump" : SCR_TipKeyName(slot, up));
++			return combo;
++		}
++	}
++	else if (SCR_UsingGameBirdControls(pad))
++		return jump ? "Mod + B" : "Mod";
++	return use < 0 ? "Use" : SCR_TipKeyName(slot, use);
++}
++
+@@ -5865,2 +5904 @@ SCR_BaseHint(char *layout, const frame_t
+-	int key = SCR_TipBindingKey(slot, pad, "+use", pad ? K_BTN_WEST : 'e');
+-	const char *use = SCR_UsingGameBirdControls(pad) ? "Mod" : key < 0 ? "Use" : SCR_TipKeyName(key);
++	const char *use = SCR_UseHint(slot, pad, false);
+@@ -5894,2 +5932 @@ SCR_DrawClimbingClaw(const player_state_
+-		int key = SCR_TipBindingKey(slot, pad, "+use", pad ? K_BTN_WEST : 'e');
+-		const char *use = SCR_UsingGameBirdControls(pad) ? "Mod + B" : key < 0 ? "Use" : SCR_TipKeyName(key);
++		const char *use = SCR_UseHint(slot, pad, true);
+@@ -5926,2 +5963,2 @@ SCR_DrawTankHUD(const player_state_t *ps
+-		Q_strlcpy(keys[0], fire < 0 ? "Fire" : SCR_TipKeyName(fire), sizeof(keys[0]));
+-		Com_sprintf(keys[1], sizeof(keys[1]), "Hold %s", aim < 0 ? "Aim" : SCR_TipKeyName(aim));
++		Q_strlcpy(keys[0], fire < 0 ? "Fire" : SCR_TipKeyName(slot, fire), sizeof(keys[0]));
++		Com_sprintf(keys[1], sizeof(keys[1]), "Hold %s", aim < 0 ? "Aim" : SCR_TipKeyName(slot, aim));
+@@ -6011 +6048 @@ SCR_DrawSpectatorHUD(void)
+-	Com_sprintf(follow_hint, sizeof(follow_hint), "%s  %s", key < 0 ? "Fire" : SCR_TipKeyName(key),
++	Com_sprintf(follow_hint, sizeof(follow_hint), "%s  %s", key < 0 ? "Fire" : SCR_TipKeyName(NULL, key),
+@@ -6016,4 +6053,2 @@ SCR_DrawSpectatorHUD(void)
+-		Com_sprintf(next_hint, sizeof(next_hint), "%s  Next target", key < 0 ? "Jump" : SCR_TipKeyName(key));
+-		key = SCR_TipBindingKey(NULL, gamepad, "+use", gamepad ? K_BTN_WEST : 'e');
+-		const char *use = SCR_UsingGameBirdControls(gamepad) ? "Mod" :
+-			(key < 0 ? "Use" : SCR_TipKeyName(key));
++		Com_sprintf(next_hint, sizeof(next_hint), "%s  Next target", key < 0 ? "Jump" : SCR_TipKeyName(NULL, key));
++		const char *use = SCR_UseHint(NULL, gamepad, false);
+@@ -6182,8 +6217 @@ SCR_DrawVehicleHint(const player_state_t
+-		if (SCR_UsingGameBirdControls(gamepad))
+-		{
+-			hint = va("%s to %s", CL_GameBirdUseNeedsJump(ps) ? "Mod + B" : "Mod", action);
+-		}
+-		else
+-		{
+-			int use_key = SCR_TipBindingKey(slot, gamepad, "+use", gamepad ? K_BTN_WEST : 'e');
+-			const char *use = use_key < 0 ? "Use" : SCR_TipKeyName(use_key);
++		const char *use = SCR_UseHint(slot, gamepad, CL_GameBirdUseNeedsJump(ps));
+@@ -6191,3 +6219,3 @@ SCR_DrawVehicleHint(const player_state_t
+-			if (ps->pmove.pm_flags & PMF_ON_LADDER)
+-				hint = va("Left Stick to climb   %s to let go", use);
+-			else
++		if (ps->pmove.pm_flags & PMF_ON_LADDER)
++			hint = va("Left Stick to climb   %s to let go", use);
++		else
+@@ -6196 +6223,0 @@ SCR_DrawVehicleHint(const player_state_t
+-		}
+@@ -6218 +6245,2 @@ SCR_TipText(pp_tip_t tip, const ss_local
+-	qboolean handheld = SCR_UsingGameBirdControls(gamepad);
++	qboolean builtin = SCR_GameBirdPad(slot, gamepad);
++	qboolean handheld = builtin || SCR_UsingGameBirdControls(gamepad);
+@@ -6235 +6263 @@ SCR_TipText(pp_tip_t tip, const ss_local
+-			return key >= 0 ? va("Hold %s to aim down sights.", SCR_TipKeyName(key)) :
++			return key >= 0 ? va("Hold %s to aim down sights.", SCR_TipKeyName(slot, key)) :
+@@ -6241 +6269,2 @@ SCR_TipText(pp_tip_t tip, const ss_local
+-			if (quick >= 0 && (handheld || key < 0))
++			if (quick >= 0 && (key < 0 ||
++				(handheld && (!builtin || !SS_PadBindingOverride(slot, key)))))
+@@ -6245 +6274 @@ SCR_TipText(pp_tip_t tip, const ss_local
+-			return key >= 0 ? va("Press %s to quick-throw a grenade.", SCR_TipKeyName(key)) :
++			return key >= 0 ? va("Press %s to quick-throw a grenade.", SCR_TipKeyName(slot, key)) :
+@@ -6254,2 +6283,2 @@ SCR_TipText(pp_tip_t tip, const ss_local
+-				Q_strlcpy(modifier_name, handheld && modifier == K_BTN_NORTH ? "MOD" :
+-					SCR_TipKeyName(modifier), sizeof(modifier_name));
++				Q_strlcpy(modifier_name, !builtin && handheld && modifier == K_BTN_NORTH ? "MOD" :
++					SCR_TipKeyName(slot, modifier), sizeof(modifier_name));
+@@ -6257 +6286 @@ SCR_TipText(pp_tip_t tip, const ss_local
+-					modifier_name, SCR_TipKeyName(quick));
++					modifier_name, SCR_TipKeyName(slot, quick));
+@@ -6259 +6288 @@ SCR_TipText(pp_tip_t tip, const ss_local
+-			return key >= 0 ? va("Press %s to switch grenade types.", SCR_TipKeyName(key)) :
++			return key >= 0 ? va("Press %s to switch grenade types.", SCR_TipKeyName(slot, key)) :
+--- a/src/client/header/client.h
++++ b/src/client/header/client.h
+@@ -814 +814,3 @@ char *Key_KeynumToString (int keynum);
+-char *Key_KeynumToString_Joy (int key);
++/* Pad -1 follows the active input device. Split-screen callers pass the slot's pad. */
++qboolean Key_IsGameBirdPad(int pad);
++char *Key_KeynumToString_Joy(int key, int pad);
+--- a/src/client/menu/menu.c
++++ b/src/client/menu/menu.c
+@@ -1201 +1201 @@ static void
+-M_CompactAppendBindingName(char *value, size_t size, int key, qboolean joy_names)
++M_CompactAppendBindingName(char *value, size_t size, int key, qboolean joy_names, int pad)
+@@ -1216,0 +1217,5 @@ M_CompactAppendBindingName(char *value,
++	if (key >= K_BTN_SOUTH && key <= K_BTN_NORTH && Key_IsGameBirdPad(pad))
++	{
++		Q_strlcat(value, Key_KeynumToString_Joy(key, pad), size);
++		return;
++	}
+@@ -1236 +1241 @@ M_CompactAppendBindingName(char *value,
+-		default: name = joy_names ? Key_KeynumToString_Joy(key) : Key_KeynumToString(key); break;
++		default: name = joy_names ? Key_KeynumToString_Joy(key, pad) : Key_KeynumToString(key); break;
+@@ -1254 +1259 @@ M_CompactBinding(const char *command, in
+-	M_CompactAppendBindingName(value, sizeof(value), keys[0], joy_names);
++	M_CompactAppendBindingName(value, sizeof(value), keys[0], joy_names, -1);
+@@ -1258 +1263 @@ M_CompactBinding(const char *command, in
+-		M_CompactAppendBindingName(value, sizeof(value), keys[1], joy_names);
++		M_CompactAppendBindingName(value, sizeof(value), keys[1], joy_names, -1);
+@@ -1597 +1602,9 @@ GamepadMenu_StatusPrompt(menuframework_s
+-		Menu_SetStatusBar(m, japanese_confirm ? "B: ASSIGN  Y: CLEAR" : "A: ASSIGN  Y: CLEAR");
++		if (Key_IsGameBirdPad(-1))
++		{
++			snprintf(m_gamepadbind_statusbar, sizeof(m_gamepadbind_statusbar), "%s: Assign  %s: Clear",
++				Key_KeynumToString_Joy(japanese_confirm ? K_BTN_EAST : K_BTN_SOUTH, -1),
++				Key_KeynumToString_Joy(K_BTN_NORTH, -1));
++			Menu_SetStatusBar(m, m_gamepadbind_statusbar);
++		}
++		else
++			Menu_SetStatusBar(m, japanese_confirm ? "B: ASSIGN  Y: CLEAR" : "A: ASSIGN  Y: CLEAR");
+@@ -1613 +1626 @@ GamepadMenu_StatusPrompt(menuframework_s
+-		Key_KeynumToString_Joy(btn_confirm),
++		Key_KeynumToString_Joy(btn_confirm, -1),
+@@ -1617 +1630 @@ GamepadMenu_StatusPrompt(menuframework_s
+-		Key_KeynumToString_Joy(K_BTN_NORTH),
++		Key_KeynumToString_Joy(K_BTN_NORTH, -1),
+@@ -1619 +1632 @@ GamepadMenu_StatusPrompt(menuframework_s
+-		Key_KeynumToString_Joy(btn_cancel));
++		Key_KeynumToString_Joy(btn_cancel, -1));
+@@ -1695 +1708 @@ DrawControllerButtonBindingFunc(void *se
+-		name = Key_KeynumToString_Joy(keys[0]);
++		name = Key_KeynumToString_Joy(keys[0], -1);
+@@ -1708 +1721 @@ DrawControllerButtonBindingFunc(void *se
+-					Key_KeynumToString_Joy(keys[1]));
++					Key_KeynumToString_Joy(keys[1], -1));
+@@ -1762,0 +1776,2 @@ ControllerButtons_MenuDraw(void)
++	if (!menukeyitem_bind)
++		GamepadMenu_StatusPrompt(&s_controller_buttons_menu);
+@@ -1876 +1891 @@ DrawControllerAltButtonBindingFunc(void
+-		name = Key_KeynumToString_Joy(keys[0]);
++		name = Key_KeynumToString_Joy(keys[0], -1);
+@@ -1889 +1904 @@ DrawControllerAltButtonBindingFunc(void
+-					Key_KeynumToString_Joy(keys[1]));
++					Key_KeynumToString_Joy(keys[1], -1));
+@@ -1943,0 +1959,2 @@ ControllerAltButtons_MenuDraw(void)
++	if (!menukeyitem_bind)
++		GamepadMenu_StatusPrompt(&s_controller_alt_buttons_menu);
+--- a/src/client/menu/splitprofile.inc
++++ b/src/client/menu/splitprofile.inc
+@@ -353 +353 @@ M_SplitProfile_Draw(const ss_local_playe
+-						M_CompactAppendBindingName(button, sizeof(button), key, true);
++						M_CompactAppendBindingName(button, sizeof(button), key, true, slot->device_index - 2);
+--- a/tests/input/gamepad_events_test.c
++++ b/tests/input/gamepad_events_test.c
+@@ -22,0 +23 @@ static char command_text[2048];
++const char *IN_GetDetectedGamepadName(int pad) { return pad == 3 ? "GameBird Controls" : "Gamepad"; }
+@@ -419,0 +421,8 @@ int main(void)
++    cls.key_dest = key_menu;
++    event(3, K_BTN_SOUTH, true);
++    event(3, K_BTN_SOUTH, false);
++    assert(!strcmp(Key_KeynumToString_Joy(K_BTN_WEST, -1), "North"));
++    event(2, K_BTN_SOUTH, true);
++    event(2, K_BTN_SOUTH, false);
++    assert(!strcmp(Key_KeynumToString_Joy(K_BTN_WEST, -1), "X"));
++    memset(menu_events, 0, sizeof(menu_events));
+--- a/tests/screen_image/client_test.c
++++ b/tests/screen_image/client_test.c
+@@ -31 +31,2 @@ char *Key_KeynumToString(int key) { retu
+-char *Key_KeynumToString_Joy(int key) { return key == K_BTN_WEST ? "X" : "Button"; }
++qboolean Key_IsGameBirdPad(int pad) { (void)pad; return false; }
++char *Key_KeynumToString_Joy(int key, int pad) { return key == K_BTN_WEST ? "X" : "Button"; }
+--- a/tests/screen_image/gamebird_hud_test.c
++++ b/tests/screen_image/gamebird_hud_test.c
+@@ -191 +191,2 @@ char *Key_KeynumToString(int keynum) { (
+-char *Key_KeynumToString_Joy(int key) { (void)key; return "B"; }
++qboolean Key_IsGameBirdPad(int pad) { (void)pad; return false; }
++char *Key_KeynumToString_Joy(int key, int pad) { (void)key; return "B"; }

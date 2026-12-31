@@ -251,6 +251,8 @@ set(GBSHELL_DB_SOURCES
 )
 
 add_library(gbshell_runtime OBJECT
+  src/platform/console.cpp
+  src/ui/idle.cpp
   src/core/time.cpp
   src/core/logging.cpp
   src/core/battery_status.cpp
@@ -307,12 +309,20 @@ set_source_files_properties(
   PROPERTIES COMPILE_OPTIONS "-O0")
 
 target_include_directories(gbshell_runtime PUBLIC src)
-target_link_libraries(gbshell_runtime PUBLIC PkgConfig::SDL2 ${SQLITE3_LIBRARY} PNG::PNG JPEG::JPEG gbshell_nest Threads::Threads)
+target_link_libraries(gbshell_runtime PUBLIC PkgConfig::SDL2 ${SQLITE3_LIBRARY} PNG::PNG JPEG::JPEG ZLIB::ZLIB gbshell_nest Threads::Threads)
 target_compile_options(gbshell_runtime PRIVATE -Wall -Wextra -Wpedantic)
 
 add_executable(gbshell src/main.cpp)
 target_link_libraries(gbshell PRIVATE gbshell_runtime)
 target_compile_options(gbshell PRIVATE -Wall -Wextra -Wpedantic)
+
+option(GBSHELL_TEST_SAMBA_VM "Build the opt-in disposable VM share check" OFF)
+if(GBSHELL_TEST_SAMBA_VM)
+  add_executable(network_access_vm EXCLUDE_FROM_ALL tests/network_access_test.cpp)
+  target_compile_definitions(network_access_vm PRIVATE GBSHELL_TEST_SAMBA_VM)
+  target_link_libraries(network_access_vm PRIVATE gbshell_runtime)
+  target_compile_options(network_access_vm PRIVATE -Wall -Wextra -Wpedantic)
+endif()
 
 add_executable(pack_wallpaper EXCLUDE_FROM_ALL tools/handheld/pack_wallpaper.cpp
   src/render/image_cache.cpp src/render/surface_240.cpp)
@@ -428,6 +438,13 @@ if(BUILD_TESTING)
     add_test(NAME ${screen}_test COMMAND ${screen}_test)
   endforeach()
 
+  add_executable(idle_test tests/idle_test.cpp)
+  target_link_libraries(idle_test PRIVATE gbshell_runtime)
+  add_test(NAME idle_test COMMAND idle_test)
+  add_executable(console_test tests/console_test.cpp src/platform/console.cpp)
+  target_include_directories(console_test PRIVATE src)
+  target_link_libraries(console_test PRIVATE util)
+  add_test(NAME console_test COMMAND console_test)
   add_executable(shell_flow_test tests/shell_flow_test.cpp)
   set_source_files_properties(tests/shell_flow_test.cpp PROPERTIES COMPILE_OPTIONS "-O0")
   target_include_directories(shell_flow_test PRIVATE src)

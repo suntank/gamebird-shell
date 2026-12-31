@@ -64,6 +64,12 @@ def protected(work, arm, dest):
         install(arm / name, build / name, 0o755)
     image = REPO / "assets/boot/splash.rgb565"
     install(image, shell / "assets/boot/splash.rgb565")
+    movie = work / "tweetrix-v2.gbv"
+    if movie.exists():
+        with movie.open("rb") as stream:
+            if stream.read(4) != b"GBV2":
+                raise ValueError("Expected pack-saver.py output")
+        install(movie, shell / "assets/ui/tweetrix-v2.gbv")
     install(REPO / "scripts/ensure-panel-access.sh", shell / "scripts/ensure-panel-access.sh", 0o755)
     for source, (target, mode) in SETUP["FILES"].items():
         install(REPO / source, root / target, mode)
@@ -126,7 +132,7 @@ def writable(work, dest):
     config(shell / "config")
     shutil.copytree(work / "nest/image", shell, dirs_exist_ok=True)
     subprocess.run(["sha256sum", "-c", "--quiet", work / "nest/image.sha256"], cwd=shell, check=True)
-    write(shell / "data/volume", "35\n")
+    write(shell / "data/volume", "90\n")
     for name in ["n64", "psx/bios", "snes", "gb", "gbc", "gba", "nes", "genesis"]:
         (shell / "roms" / name).mkdir(parents=True)
     retro = dest / "retroarch/config"

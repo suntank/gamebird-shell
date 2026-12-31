@@ -78,11 +78,14 @@ void Footer(render::Surface240& surface, const render::Theme& theme,
   if (!second.empty()) Read(surface, 8, 226, second, kNestMuted);
 }
 
-std::string Rating(const std::optional<double>& rating) {
-  if (!rating) return "NOT RATED";
+std::string RatingValue(const std::optional<double>& rating) {
+  if (!rating) return "--";
   std::ostringstream text;
-  text << std::fixed << std::setprecision(1) << *rating << " / 5";
+  text << std::fixed << std::setprecision(1) << *rating;
   return text.str();
+}
+std::string Rating(const std::optional<double>& rating) {
+  return rating ? RatingValue(rating) + " / 5" : "NOT RATED";
 }
 std::string Size(const std::uint64_t size) {
   if (size == 0) return "";
@@ -152,12 +155,12 @@ void ReadList(render::Surface240& surface, const render::Theme& theme,
   }
 }
 void Stars(render::Surface240& surface, const render::Theme& theme,
-           const int x, const int y, const int rating, const int scale = 1) {
+           const int x, const int y, const int rating, const int scale = 1, const int count = 5) {
   constexpr std::array<std::string_view, 11> shape{
       ".....#.....", "....###....", "....###....", "###########",
       ".#########.", "..#######..", "...#####...", "..###.###..",
       "..##...##..", ".##.....##.", ".#.......#."};
-  for (int star = 0; star < 5; ++star) {
+  for (int star = 0; star < count; ++star) {
     const auto color = star < rating ? theme.gold : theme.panel_border;
     const int left = x + star * 17 * scale;
     for (int row = 0; row < 11; ++row)
@@ -925,8 +928,8 @@ void NestController::Draw(render::Surface240& surface, const render::Theme& them
   if (s.view == View::Home) {
     Frame(surface, theme, "NEST", std::to_string(s.home_selected + 1) + "/6");
     Read(surface, 8, 33, s.parental_locked ? "Family filter is on" : "Find your next game", kNestMuted);
-    ReadList(surface, theme, {"Browse games", "Installed games", "Game updates", "Family filter", "Developer code", "Back to shell"}, s.home_selected);
-    Footer(surface, theme, "A Open  B Shell", "UP/DOWN Scroll"); return;
+    ReadList(surface, theme, {"Browse games", "Installed games", "Game updates", "Family filter", "Developer code", "Back to Main Menu"}, s.home_selected);
+    Footer(surface, theme, "A Open  B Main Menu", "UP/DOWN Scroll"); return;
   }
   if (!s.error.empty() && s.view != View::Parental && s.view != View::Pin && s.view != View::Transfer) {
     Message(surface, theme, "REQUEST FAILED", s.error);
@@ -954,6 +957,9 @@ void NestController::Draw(render::Surface240& surface, const render::Theme& them
         (s.catalog.total_pages > 1 ? " P" + std::to_string(s.query.page) + "/" + std::to_string(s.catalog.total_pages) : "");
     Frame(surface, theme, "NEST", counter);
     featured(game.title);
+    surface.FillRect(184, 30, 48, 17, kNestBackground);
+    Stars(surface, theme, 187, 33, game.rating.has_value(), 1, 1);
+    Read(surface, 202, 33, RatingValue(game.rating), game.rating ? theme.text : kNestMuted);
     if (game.mature_content) {
       surface.FillRect(10, 30, 35, 15, kNestBackground);
       Read(surface, 14, 32, "18+", theme.text);

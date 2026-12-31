@@ -136,6 +136,11 @@ void SetupController::ReturnFromWifi(bool connected) {
   selected_ = 0;
 }
 
+void SetupController::FinishWifi() {
+  connected_ = true;
+  Go(Step::Time);
+}
+
 void SetupController::ReturnFromFamily(bool enabled) {
   filtered_ = enabled;
   selected_ = 0;

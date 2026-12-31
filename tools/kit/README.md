@@ -102,3 +102,58 @@ To generate the RC1 offline upgrade use `python3 tools/kit/package-cartridge-upd
 `tools/kit/RC1-update.md` into its root as README.md and archive that directory.
 This delta assumes the RC1 OS baseline. Review the manifest and test it
 against a disposable copy of that release before distribution.
+
+## Rebuilding the RC5 factory candidate
+
+Use the clean RC4 raw image from source `d7fb71f750487b89a7aafe986e26f566a07f62af`
+and its original manifests. Use an empty staging directory on a Linux filesystem.
+The two payload directories below are the outputs of `platoon/stage.sh` and
+`drop-grid/stage.sh` applied to the RC4 game directories. The SDK must match
+the Raspberry Pi OS armhf libraries. Use GCC 13.3 with the ARMv8 NEON hard-float
+ABI and the Raspbian libstdc++ shared-pointer mutex policy. The build uses
+the shell revision as a compile definition, so commit source changes first.
+
+1. Verify and extract only the clean factory volumes. Never run the staging
+   tools on a card, backup of a played system or writable VM disk.
+2. Build `gbshell`, `gblibd`, `gbhud` and the disposable `network_access_vm`
+   with the armhf toolchain and `-DGBSHELL_TEST_SAMBA_VM=ON`. Copy unchanged
+   `gbsplash` and `gblaunch` from the verified RC4 protected payload to the
+   same ARM directory. Check all imported symbols against the target libraries.
+3. If the approved V2 native master is available, run
+   `python3 tools/kit/pack-saver.py "$native" "$work/tweetrix-v2.gbv"`
+   before protected staging. Record the source and output digests. Nothing
+   else substitutes for the approved master. Without it, only panel sleep runs.
+4. From the repository root, set the paths below and run the build. The
+   staging script checks both receipts, all installed game files, the
+   factory volume state and both copies of the PS1 settings before writing.
+   The VM test is injected into the test initramfs only. The shipped SD
+   image contains no test identities or test saves.
+
+```bash
+set -euo pipefail
+test "$(sha256sum "$old" | cut -d' ' -f1)" = 09edf6aef3bb7a2db6a365c024f2caae717a65c8a9e09db466fdfaf5a11948e2
+mkdir "$work/initwork" "$release"
+dd if="$old" of="$work/boot.fat" bs=1M skip=8 count=512 conv=sparse,excl
+e2image -ra -o $((22036480*512)) "$old" "$work/data.ext4"
+e2image -ra -o $((1064960*512)) "$old" "$work/root.ext4"
+for v in 6 7 8; do
+    img=initrd.img-6.12.47+rpt-rpi-v$v
+    debugfs -R "dump /boot/$img $work/initwork/$img" "$work/root.ext4"
+done
+python3 tools/kit/stage.py "$work" protected --arm "$arm"
+python3 tools/kit/restage-rc5.py "$work" "$rc4_release" "$release" "$platoon" "$drop"
+e2fsck -fn "$work/root.ext4"
+e2fsck -fn "$work/data.ext4"
+python3 tools/kit/assemble.py "$work" "$out"
+python3 tools/check-kit-image.py "$out" --scratch "$work" --nest-checksums "$release/nest-files.sha256"
+GAMEBIRD_VM_DIR="$work/smoke" GAMEBIRD_SMOKE_TIMEOUT=1600 GAMEBIRD_SMOKE_SWITCHES=1 \
+  GAMEBIRD_SMOKE_NETWORK_ACCESS_TEST="$arm/network_access_vm" tools/kit/smoke-vm.sh "$out"
+tools/kit/compress.sh "$out"
+```
+
+For a source-only PS1 regression test, extract the verified PCSX-ReARMed
+archive from the factory image and compile `test-psx.c` with the corresponding
+`deps/libretro-common/include` and ARM core. Run it from a fresh scratch
+directory with the options file as its argument. It creates its own PS-X EXE
+with a solid color changing each vertical blank. This checks frame callbacks,
+audio delivery and input polling. Use actual hardware for performance tests.

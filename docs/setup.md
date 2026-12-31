@@ -3,7 +3,7 @@
 ## Installation
 
 The matching handheld build requires Python 3, sudo, systemd, NetworkManager,
-tzdata, OpenSSL, OpenSSH Server and Samba. Use the kit layout with the protected
+tzdata, OpenSSL, OpenSSH Server, Samba and `smbclient`. Use the kit layout with the protected
 root and a writable, root-owned `/data/system`. Install these dependencies
 during image preparation and leave the stock SSH daemon, socket and Samba
 services disabled. The installer leaves existing host passwords unchanged.
@@ -66,8 +66,54 @@ physical access to the tools can enable SSH or replace a password.
    Verify the filter in Nest, including after restarting. Leave the shipping
    card free of PINs, test connections, games and saves.
 4. On a separate test card, check that no SMB or SSH listener starts by default.
-   Enable Samba, test an authenticated ROM copy and rescan, then check guest
-   access is refused. Verify password replacement and reboot persistence.
-5. Enable SSH separately, verify the displayed login works and the old Linux
-   password fails. Disable each service and check the ports after restarting.
-   Confirm that changing one service leaves the other available.
+   Use the checks below, then verify an authenticated copy of an authorized ROM
+   and rescan. Check that guest access is refused.
+
+### Verify Network Access on a separate LAN client
+
+Use a disposable test card and a trusted network. Never rotate a customer's
+password as part of a test. Do not save credentials in logs or screenshots.
+
+1. From **Tools → Network Access → Samba ROM share**, press **A** and then
+   **X**. Confirm the user is `gamebird` and the local login check passes.
+2. On a separate Linux computer with Python 3.8+ and Samba 4.15+ client
+   tools, run `python3 tools/kit/check-share.py <ip>` with the displayed
+   IPv4 address. Type the generated password into the hidden prompt, joining
+   both lines without spaces. A new connection writes, reads, compares and
+   deletes a uniquely named file in the share. Check that no test file
+   remains. A local check on the device cannot verify this LAN path.
+3. Finish transfers and disconnect. On the device, press **B**, **Y**,
+   **X** to replace the generated password. Repeat the test in a fresh
+   client process. Press **B** to hide it. Repeat with **Y**, **Y** and a manually chosen
+   password, first with the D-pad and then an attached keyboard. Verify
+   cancellation leaves the last working password unchanged.
+4. On Windows also check the displayed UNC path in File Explorer. Close
+   connections to that address before retrying. If Windows cached a prior
+   login, remove just that host's entry from Windows Credential Manager and
+   use a different account to enter `gamebird`. Record client error codes
+   and the device's local check result, keeping secrets private.
+5. Enable **SSH admin login** separately. Check its host key from a trusted
+   source before signing in with `ssh gamebird@<ip>`. Confirm Samba still
+   works with its own password. Reboot and repeat both checks, then disable
+   Samba and confirm SSH still works. Disable SSH and check both ports are
+   closed after another restart.
+
+### Offline VM check
+
+The VM can exercise both services through the installed helper. To include
+the menu controller and rendered password checks, configure the ARM build with
+`-DGBSHELL_TEST_SAMBA_VM=ON` and build the `network_access_vm` target. Supply
+that separate test executable when booting the disposable VM overlay.
+
+```sh
+GAMEBIRD_SMOKE_SWITCHES=1 \
+GAMEBIRD_SMOKE_NETWORK_ACCESS_TEST=/path/to/arm-build/network_access_vm \
+GAMEBIRD_SMOKE_TIMEOUT=1000 \
+  tools/kit/smoke-vm.sh /path/to/kit.img
+```
+
+Look for `GBSMOKE SAMBA UI PASS`. The menu check generates and replaces a
+password, types a fresh one with the on-screen keyboard, signs in for each
+file transfer and turns sharing off again. It uses a private IPv4 alias on
+the guest's loopback adapter. Physical buttons, a separate computer, client
+credential caching and Wi-Fi still require the hardware checks above.

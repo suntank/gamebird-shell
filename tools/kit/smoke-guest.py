@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import secrets
 import sqlite3
@@ -71,7 +72,11 @@ def identity():
 
 
 def cartridge_cores():
-    for name in ("mgba", "quicknes", "clownmdemu"):
+    check((SHELL / "data/volume").read_bytes() == b"90\n", "Factory volume is not 90%")
+    check('pcsx_rearmed_frameskip_type = "auto"' in
+          (SHELL / "config/retroarch-pcsx-rearmed-options.cfg").read_text(), "Wrong mounted PS1 profile")
+    log("PROFILE", "90% factory state and mounted PS1 options")
+    for name in ("mgba", "quicknes", "clownmdemu", "pcsx_rearmed"):
         path = f"/home/gamebird/.config/retroarch/cores/{name}_libretro.so"
         version = run(*USER, "/usr/bin/python3", "-I", "-c",
                       "import ctypes,sys; print(ctypes.CDLL(sys.argv[1]).retro_api_version())", path)
@@ -216,14 +221,14 @@ def framebuffer():
     log("WIZARD", "welcome page visible")
 
 
-def owner_login(name, password):
+def owner_login(name, password, ip="127.0.0.1"):
     # Only run on the offline VM. Use a private temporary directory on the
     # guest RAM overlay. Nothing here is supplied to either release volume.
     with tempfile.TemporaryDirectory(dir="/etc/gamebird") as tmp:
         directory = Path(tmp)
-        secret = directory / "login"
-        secret.touch(mode=0o600)
         if name == "ssh":
+            secret = directory / "login"
+            secret.touch(mode=0o600)
             secret.write_text(password)
             prompt = directory / "askpass"
             prompt.write_text(f"#!/bin/sh\ncat {secret}\n")
@@ -241,16 +246,28 @@ def owner_login(name, password):
                   "Loopback owner login failed")
             log("AUTH", "ssh owner session")
         else:
-            secret.write_text("username = gamebird\npassword = " + password)
             sample = directory / "sample.txt"
-            sample.write_text("Game Bird private loopback check\n")
+            sample.write_text("Game Bird isolated login check\n")
             received = directory / "received.txt"
             remote = f"gb-smoke-{secrets.token_hex(8)}.txt"
-            run("smbclient", "//127.0.0.1/GameBird", "-A", str(secret), "-c",
-                f"put {sample} {remote}; get {remote} {received}; del {remote}")
+            owner = pwd.getpwnam("gamebird")
+            os.chown(directory, owner.pw_uid, owner.pw_gid)
+            sample.chmod(0o644)
+            # Match the shell user's smbclient and anonymous credentials fd.
+            # Never echo client output or log any part of a password.
+            with os.fdopen(os.memfd_create("vm-smb-login"), "w+b") as login:
+                os.fchown(login.fileno(), owner.pw_uid, owner.pw_gid)
+                os.fchmod(login.fileno(), 0o600)
+                login.write(("username = gamebird\npassword = " + password).encode("ascii"))
+                login.seek(0)
+                result = subprocess.run([*USER, "/usr/bin/smbclient", f"//{ip}/GameBird",
+                                         "-A", "/dev/stdin", "-c",
+                                         f"pwd; put {sample} {remote}; get {remote} {received}; del {remote}"],
+                                        stdin=login, capture_output=True, timeout=60)
+            check(result.returncode == 0, f"Samba owner login failed at {ip}")
             check(received.read_bytes() == sample.read_bytes() and not (SHELL / "roms" / remote).exists(),
                   "Samba round trip failed")
-            log("AUTH", "samba ROM share round trip")
+            log("AUTH", "samba ROM share round trip", ip)
 
 
 def service_switches():
@@ -268,11 +285,40 @@ def service_switches():
             password = secrets.token_urlsafe(22) + "\n"
             result = subprocess.run([*cmd, "enable"], input=password,
                                     text=True, capture_output=True, timeout=70)
-            check(result.returncode == 0, result.stderr[:200])
+            check(result.returncode == 0, f"Service enable failed ({result.returncode})")
             check(run(*cmd, "status") == "enabled", "Expected enabled service")
             check(f":{port} " in run("ss", "-H", "-ltn"), "Missing TCP listener")
             check(Path("/etc/shadow").read_bytes() == before, "Local accounts changed")
             owner_login(name, password)
+            if name == "samba":
+                # A private source address exercises the host allowlist on
+                # the isolated VM. No external adapters, Wi-Fi or Windows
+                # credential caches are involved. Also run check-share.py
+                # from a separate client for physical release acceptance.
+                ip = "10.0.0.240"
+                run("ip", "address", "add", ip + "/32", "dev", "lo")
+                try:
+                    check(f"src {ip}" in run("ip", "-4", "route", "get", ip),
+                          "VM private source address unavailable")
+                    owner_login(name, password, ip)
+                    password = secrets.token_urlsafe(20) + " #!?$%&=+\n"
+                    result = subprocess.run([*cmd, "enable"], input=password,
+                                            text=True, capture_output=True, timeout=70)
+                    check(result.returncode == 0, "Samba rotation failed")
+                    owner_login(name, password, ip)
+                    ui = Path("/etc/gamebird/vm-access")
+                    if ui.is_file():
+                        run(*cmd, "disable")
+                        # The optional ARM test renders frames only in memory.
+                        # Do not capture or print the password-bearing screen.
+                        result = subprocess.run([*USER, str(ui), "--offline-smoke"],
+                                                stdin=subprocess.DEVNULL, capture_output=True,
+                                                text=True, timeout=600)
+                        check(result.returncode == 0, f"Samba UI test failed ({result.returncode})")
+                        check(run(*cmd, "status") == "disabled", "UI left Samba enabled")
+                        log("SAMBA UI PASS", "generated, rotated, typed, private IPv4 copies, disabled")
+                finally:
+                    run("ip", "address", "del", ip + "/32", "dev", "lo")
         except Exception as exc:
             errors.append(name)
             log("ENABLE FAILED", name, str(exc))

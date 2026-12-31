@@ -9,6 +9,7 @@ struct RuntimeSettings {
   bool show_hidden_games = false;
   bool menu_sounds = true;
   bool menu_animations = true;
+  int screensaver_minutes = 3;  // 0 disables animation. Panel sleep is separate.
   bool enable_bluetooth_gamepads = true;
   std::string preferred_input_device;
   std::string input_profiles;

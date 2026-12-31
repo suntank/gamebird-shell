@@ -104,6 +104,7 @@ void DrawGameBrowser(render::Surface240& surface,
   widgets::DrawMenuFooter(surface, theme, "A:OPEN  B:BACK  START:MENU");
   if (games.empty()) {
     DrawCenteredText(surface, 185, "NO GAMES FOUND", theme.text_dim);
+    if (!status.empty()) DrawCenteredText(surface, 199, FitText(status, 34), theme.gold);
     return;
   }
 
@@ -118,8 +119,9 @@ void DrawGameBrowser(render::Surface240& surface,
   const int width = widgets::MeasureReadableTextWidth(label);
   if (width <= 196) widgets::DrawReadableText(surface, (240 - width) / 2, 181, label, theme.text);
   else DrawCenteredText(surface, 183, FitText(label, 32), theme.text);
-  if (!status.empty()) DrawCenteredText(surface, 199, FitText(status, 34), theme.gold);
-  else if (games.size() > 2) DrawCenteredText(surface, 199, FitText(games[next], 34), theme.text_dim);
+  // Reserve this line for Down's destination, including two-game wrap.
+  if (games.size() > 1)
+    DrawCenteredText(surface, 199, FitText(games[next], 34), theme.text_dim);
 }
 
 }  // namespace gb::ui::screens

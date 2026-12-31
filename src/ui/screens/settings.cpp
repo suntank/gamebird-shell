@@ -16,7 +16,7 @@ void DrawSettings(render::Surface240& surface,
   if (!status.empty()) {
     widgets::DrawContentText(surface, 16, 196, status, theme.text_dim, 1);
   }
-  widgets::DrawMenuFooter(surface, theme, "A:SELECT B:BACK");
+  widgets::DrawMenuFooter(surface, theme, "A:SELECT X:SAVE B:BACK");
 }
 
 }  // namespace gb::ui::screens

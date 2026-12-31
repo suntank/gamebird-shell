@@ -27,6 +27,7 @@ struct WifiNetworkItem {
 
 enum class WifiView {
   Overview,
+  Connected,
   Networks,
   Password,
   Country,

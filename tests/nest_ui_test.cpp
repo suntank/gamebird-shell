@@ -146,6 +146,18 @@ int main(int argc, char** argv) {
     return min_x == left && min_y == top && max_x == left + size - 1 && max_y == top + size - 1;
   };
   draw("02-nest-catalog");
+  Expect(surface.Pixels()[33 * 240 + 192] == theme.gold, "catalog draws the average star beside the art");
+  Expect(gb::ui::screens::RatingValue(game.rating) == "4.7" &&
+         gb::ui::screens::Rating(game.rating) == "4.7 / 5", "browse and detail use the same precision");
+  s.catalog.entries[0].rating.reset();
+  draw("02-nest-unrated");
+  Expect(surface.Pixels()[33 * 240 + 192] == theme.panel_border &&
+         gb::ui::screens::RatingValue({}) == "--", "missing average has a distinct placeholder");
+  s.catalog.entries[0].rating = 0;
+  draw("02-nest-zero");
+  Expect(surface.Pixels()[33 * 240 + 192] == theme.gold &&
+         gb::ui::screens::RatingValue(0) == "0.0", "a real zero is a rating");
+  s.catalog.entries[0].rating = game.rating;
   Expect(artwork_bounds_match(44, 28, 152), "catalog shows square cover art at 152 pixels high");
   bool footer_gap_clear = true;
   for (int x = 8; x < 232; ++x)

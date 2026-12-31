@@ -114,7 +114,10 @@ echo "$value" > level
       return value;
     };
     boot({});
-    Expect(!fs::exists(level), "no mixer write on first boot");
+    Expect(read(level) == 90, "first boot applies 90 percent on the handheld");
+    std::ofstream(state) << "40\n";
+    boot({});
+    Expect(read(level) == 40 && read(state) == 40, "saved 40 percent survives another boot");
     Expect(boot({Button::Start, Button::Up}) == 37 && read(state) == 37 &&
            !fs::exists(args.settings_path), "save actual PCM level without saving menu settings");
     fs::remove(level);
@@ -133,7 +136,7 @@ echo "$value" > level
     fs::remove(level);
     std::ofstream(state) << "101\n";
     boot({});
-    Expect(!fs::exists(level), "invalid saved volume leaves mixer untouched");
+    Expect(read(level) == 90, "invalid saved volume restores the factory default");
     fs::remove(state);
     // WirePlumber can expose a dummy output first, then set PCM to its own
     // default. A shortcut used while it starts must survive that reset.
@@ -279,6 +282,100 @@ fi
     PollWifi(wifi, screen);
     Expect(wifi.status.empty() && !wifi.wifi_work.valid(), "late join cannot overwrite setup");
   }
+  {
+    // Intercept the timeout wrapper. Drive the real scan, password keyboard,
+    // nmcli command paths and asynchronous worker without touching any radio.
+    const std::string old_path = std::getenv("PATH");
+    const auto commands = dir / "wifi-commands";
+    fs::create_directories(commands);
+    std::ofstream(commands / "timeout") << R"sh(#!/bin/sh
+cd "${0%/*}" || exit 1
+ssid=Previous
+if test -f joined; then ssid=Chosen; fi
+case "$*" in
+  *"iw reg get"*) echo 'country US: DFS-FCC' ;;
+  *"WIFI general"*) echo enabled ;;
+  *"device show wlan0"*)
+    echo 'GENERAL.STATE:100 (connected)'
+    echo 'GENERAL.CONNECTION:Network profile'
+    echo 'IP4.ADDRESS[1]:192.0.2.5/24' ;;
+  *"ACTIVE,SSID,SIGNAL"*) echo "yes:$ssid:85" ;;
+  *"radio wifi on"*) ;;
+  *"SSID,SIGNAL,SECURITY"*) echo 'Chosen:85:WPA2::test-bssid' ;;
+  *"--ask device wifi connect test-bssid ifname wlan0"*)
+    read -r input
+    if test "$input" = b; then echo ok > joined
+    elif test "$input" = a; then echo 'secrets were required'; exit 4
+    else exit 0
+    fi ;;
+  *) exit 9 ;;
+esac
+)sh";
+    fs::permissions(commands / "timeout", fs::perms::owner_all);
+    setenv("PATH", commands.c_str(), 1);
+    LibraryState wifi;
+    gb::ui::UIState menu;
+    menu.show_diagnostics = false;
+    const auto press = [&](Button b) { HandleButton(b, menu, wifi, db, args); };
+    const auto finish = [&] {
+      PollWifi(wifi, menu);
+      if (wifi.wifi_work.valid()) wifi.wifi_work.wait();
+      PollWifi(wifi, menu);
+    };
+    wifi.setup.Open(dir / "first-join");
+    menu.screen = Screen::Setup;
+    press(Button::A);
+    press(Button::A);
+    finish();
+    Expect(menu.screen == Screen::Wifi && wifi.wifi_connection.ssid == "Previous" &&
+           !wifi.wifi_success_until_ms, "already online does not skip network choice");
+    press(Button::A); finish();
+    press(Button::A); press(Button::A); press(Button::X); finish();
+    Expect(menu.screen == Screen::Wifi && wifi.status == "Check the network password" &&
+           !wifi.wifi_success_until_ms && wifi.wifi_password.empty(), "bad credentials allow retry");
+    press(Button::A); press(Button::Left); press(Button::A); press(Button::X); finish();
+    Expect(menu.screen == Screen::Wifi && !wifi.wifi_success_until_ms &&
+           wifi.wifi_connection.ssid == "Previous", "successful command with wrong SSID stays in setup");
+    press(Button::A); press(Button::Right); press(Button::A); press(Button::X); finish();
+    Expect(wifi.wifi_success_until_ms && menu.screen == Screen::Wifi &&
+           wifi.status.starts_with("Wi-Fi connected") && wifi.wifi_connection.ssid == "Chosen",
+           "successful retry shows the chosen connection");
+    SavePreview(previews, "rc5-wifi-success", menu, wifi);
+    const auto advance = wifi.wifi_success_until_ms;
+    PollWifi(wifi, menu, advance - 1);
+    Expect(menu.screen == Screen::Wifi, "success stays readable");
+    PollWifi(wifi, menu, advance);
+    std::string step;
+    std::ifstream(dir / "first-join/setup-v1") >> step;
+    Expect(menu.screen == Screen::Setup && step == "time", "auto-advance persists next setup step");
+    SavePreview(previews, "rc5-wifi-next", menu, wifi);
+    press(Button::B); press(Button::Down); press(Button::A); finish();
+    press(Button::A); finish();
+    if (!wifi.wifi_networks.empty()) wifi.wifi_networks.front().active = true;
+    press(Button::A); finish();
+    Expect(wifi.wifi_success_until_ms != 0, "choosing the connected network advances too");
+    press(Button::B);
+    Expect(menu.screen == Screen::Setup && !wifi.wifi_success_until_ms,
+           "B clears an in-progress success timer");
+    LibraryState standalone;
+    menu.screen = Screen::Tools;
+    HandleButton(Button::Down, menu, standalone, db, args);
+    HandleButton(Button::A, menu, standalone, db, args);
+    for (int stage = 0; stage < 3; ++stage) {
+      PollWifi(standalone, menu);
+      if (standalone.wifi_work.valid()) standalone.wifi_work.wait();
+      PollWifi(standalone, menu);
+      if (stage == 0) HandleButton(Button::A, menu, standalone, db, args);
+      if (stage == 1)
+        for (auto b : {Button::A, Button::Right, Button::A, Button::X})
+          HandleButton(b, menu, standalone, db, args);
+    }
+    Expect(menu.screen == Screen::Wifi && standalone.wifi_joined &&
+           !standalone.wifi_success_until_ms && !standalone.setup.Active(), "Tools stays in Wi-Fi");
+    HandleButton(Button::B, menu, standalone, db, args);
+    Expect(menu.screen == Screen::Tools, "standalone Wi-Fi returns to Tools");
+    setenv("PATH", old_path.c_str(), 1);
+  }
   auto update_status = [](const std::string& fields) {
     std::istringstream input(fields);
     return ParseUpdateStatus(input, "this-boot", 200);
@@ -420,13 +517,212 @@ fi
     SavePreview(previews, "12-update-failed", update_ui, update_lib);
   }
   {
+    Args options = args;
+    options.settings_path = (dir / "options.json").string();
+    LibraryState prefs;
+    prefs.settings.show_diagnostics = false;
+    prefs.settings.preferred_input_device = "Keep my controller";
+    prefs.settings.input_profiles = "preserved";
+    gb::ui::UIState screen;
+    screen.show_diagnostics = false;
+    screen.home_selected = gb::ui::HomeIndex(gb::ui::HomeItem::Settings);
+    const auto press = [&](Button b) { HandleButton(b, screen, prefs, db, options); };
+    press(Button::A);
+    const auto rows = BuildSettingsRows(prefs);
+    Expect(screen.screen == Screen::Settings &&
+           std::find(rows.begin(), rows.end(), "Input Setup") == rows.end() &&
+           prefs.settings.screensaver_minutes == 3, "Settings has default idle delay and no duplicate input setup");
+    for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
+      if (rows[i] == "Screensaver: 3 min") {
+        for (auto delay : {5, 10, 0, 1, 3, 5}) {
+          press(Button::A);
+          Expect(prefs.settings.screensaver_minutes == delay, "cycle through every screensaver delay");
+        }
+      }
+      press(Button::X);
+      Expect(prefs.status == "settings saved" && screen.screen == Screen::Settings &&
+             prefs.settings_selected == i, "X saves from any row and preserves focus");
+      if (i == 0) SavePreview(previews, "rc5-settings-top", screen, prefs);
+      else if (i + 1 == static_cast<int>(rows.size()))
+        SavePreview(previews, "rc5-settings-bottom", screen, prefs);
+      press(Button::Down);
+    }
+    gb::core::RuntimeSettings persisted;
+    std::string error;
+    Expect(gb::core::LoadRuntimeSettings(options.settings_path, persisted, error) &&
+           persisted.screensaver_minutes == 5 && persisted.input_profiles == "preserved" &&
+           persisted.preferred_input_device == "Keep my controller", "settings save preserves input preferences");
+    press(Button::A); press(Button::B);
+    Expect(screen.screen == Screen::Home && !prefs.settings.show_diagnostics && !screen.show_diagnostics,
+           "Back discards unsaved changes");
+    press(Button::A); press(Button::A); press(Button::Up); press(Button::A);
+    Expect(screen.screen == Screen::Settings && prefs.status == "settings saved" &&
+           gb::core::LoadRuntimeSettings(options.settings_path, persisted, error) && persisted.show_diagnostics,
+           "Save Settings row still commits");
+  }
+  {
+    LibraryState handheld;
+    handheld.settings.menu_sounds = false;
+    Args options = args;
+    options.settings_path = (dir / "north.json").string();
+    int poll = 0;
+    RunUiLoop([&](gb::platform::InputFrame& input, int) {
+        if (++poll == 1) input.pressed = {Button::Up, Button::A, Button::A};
+        else if (poll < 4) {
+          Expect(!fs::exists(options.settings_path), "GameBird West does not save settings");
+          gb::platform::InputEvent key;
+          key.device_name = "GameBird Controls";
+          key.raw_type = EV_KEY;
+          key.raw_value = 1;
+          key.raw_code = poll == 2 ? BTN_WEST : BTN_NORTH;
+          key.button = poll == 2 ? Button::X : Button::Y;
+          input.events.push_back(key);
+        } else input.quit_requested = true;
+        return true;
+      }, [](const gb::render::Surface240&) {}, [](int, std::string&) { return 0; },
+      [](std::string&) { return 0; }, nullptr, db, handheld, options);
+    Expect(fs::exists(options.settings_path) && handheld.status == "settings saved",
+           "GameBird physical X (North) saves via the evdev dispatch path");
+    gb::platform::InputEvent key;
+    key.raw_type = EV_KEY;
+    for (const auto menu : {Screen::Settings, Screen::Setup, Screen::InputSetup, Screen::InputTest,
+                            Screen::Wifi, Screen::NetworkAccess}) {
+      key.device_name = "GameBird Controls";
+      key.raw_code = BTN_WEST;
+      key.button = Button::X;
+      Expect(ApplyInputMapping(handheld, key, menu) == Button::Y, "printed Y is west");
+      key.raw_code = BTN_NORTH;
+      key.button = Button::Y;
+      Expect(ApplyInputMapping(handheld, key, menu) == Button::X, "printed X is north");
+      key.device_name = "External controller";
+      Expect(ApplyInputMapping(handheld, key, menu) == Button::Y, "external controller retains generic layout");
+      key.device_name = "GameBird Controls";
+      InputProfile binding;
+      binding.device_match_lower = "gamebird controls";
+      binding.keycode_to_target[BTN_NORTH] = Button::L;
+      handheld.input_profiles = {binding};
+      Expect(ApplyInputMapping(handheld, key, menu) == Button::L, "explicit user remaps take priority");
+      auto& saved = handheld.input_profiles.front();
+      saved.keycode_to_target.clear();
+      saved.source_to_target[ButtonIndex(Button::Y)] = Button::R;
+      Expect(ApplyInputMapping(handheld, key, menu) == Button::R, "previous controller bindings still apply");
+      handheld.input_profiles.clear();
+    }
+    gb::ui::UIState capture;
+    capture.screen = Screen::InputSetup;
+    handheld.input_capture_active = true;
+    key.device_path = "/dev/input/event1";
+    // Stop before release, which writes the device's live RetroArch profile.
+    key.raw_value = 1;
+    Expect(HandleCaptureInputEvent(key, capture, handheld, options) &&
+           handheld.input_capture_device == key.device_name && handheld.input_capture_step == 0 &&
+           key.button == Button::Y && key.raw_code == BTN_NORTH,
+           "remap capture consumes the original evdev press before UI mapping");
+  }
+  {
+    LibraryState tools;
+    tools.settings.menu_sounds = false;
+    gb::ui::UIState screen;
+    screen.show_diagnostics = false;
+    screen.home_selected = gb::ui::HomeIndex(gb::ui::HomeItem::Tools);
+    Args local = args;
+    local.settings_path = (dir / "tools-settings.json").string();
+    const auto press = [&](Button b) { HandleButton(b, screen, tools, db, local); };
+    press(Button::A);
+    Expect(screen.screen == Screen::Tools && BuildToolsRows(tools) == std::vector<std::string>{
+        "System Update", "Wi-Fi", "Bluetooth Devices", "Bluetooth Pads: AUTO", "Input Setup",
+        "Network Access", "RetroArch Menu", "Rescan Library", "Refresh Artwork",
+        "Identify Metadata", "Run Queued Jobs", "Export Diagnostics", "Exit to Console"},
+        "Tools display order and labels");
+    SavePreview(previews, "rc5-tools-top", screen, tools);
+    press(Button::A);
+    Expect(screen.screen == Screen::Update && tools.update_action_pending, "System Update checks for updates");
+    tools.update_action_pending = false;
+    tools.update_status.phase = "CURRENT";
+    tools.game_updates.task = GameUpdates::Task::Idle;
+    press(Button::B);
+    press(Button::Down); press(Button::Down); press(Button::A);
+    Expect(screen.screen == Screen::Bluetooth &&
+           tools.pending_bluetooth_action == PendingBluetoothAction::RefreshBoth, "Bluetooth opens device scan");
+    tools.pending_bluetooth_action = PendingBluetoothAction::None;
+    press(Button::B); press(Button::Down); press(Button::A);
+    Expect(!tools.settings.enable_bluetooth_gamepads && BuildToolsRows(tools)[tools.tools_selected] ==
+           "Bluetooth Pads: OFF", "Bluetooth Pads switches off");
+    press(Button::A); press(Button::Down); press(Button::A);
+    Expect(tools.settings.enable_bluetooth_gamepads && screen.screen == Screen::InputSetup,
+           "Bluetooth Pads switches back to AUTO and Input Setup opens from Tools");
+    press(Button::Y); press(Button::Select);
+    Expect(screen.screen == Screen::InputSetup, "Input Test returns to Input Setup");
+    press(Button::B);
+    Expect(screen.screen == Screen::Tools && BuildToolsRows(tools)[tools.tools_selected] == "Input Setup",
+           "B returns to same Tools row");
+    press(Button::Down); press(Button::Down); press(Button::A);
+    Expect(tools.pending_launch_retroarch_menu && screen.screen == Screen::Tools, "queue RetroArch menu");
+    tools.pending_launch_retroarch_menu = false;
+    press(Button::B); press(Button::A);
+    for (int i = 0; i < 6; ++i) press(Button::Down);
+    press(Button::A); SavePreview(previews, "rc5-tools-confirm", screen, tools);
+    Expect(tools.tools_exit_confirm && screen.running, "Exit to Console asks first");
+    press(Button::B);
+    Expect(!tools.tools_exit_confirm && !tools.console_requested && screen.running && screen.screen == Screen::Tools,
+           "cancel leaves Tools active");
+    press(Button::A); press(Button::Up);
+    Expect(!tools.tools_exit_confirm && screen.running, "moving away cancels confirmation");
+    press(Button::Down); press(Button::A); press(Button::A);
+    Expect(!screen.running && tools.console_requested, "explicit confirmation exits to console");
+  }
+  {
+    // Each slow job runs through the busy frame and deferred dispatch, using
+    // only a temporary catalog, directory and offline artwork provider.
+    Args local = args;
+    const auto fixture = dir / "deferred";
+    fs::create_directories(fixture / "systems");
+    fs::create_directories(fixture / "roms");
+    local.db_path = (fixture / "catalog.db").string();
+    local.defaults_json = (fixture / "defaults.json").string();
+    local.systems_dir = (fixture / "systems").string();
+    std::ofstream(local.defaults_json) << "{\"library\":{\"roots\":[\"" << (fixture / "roms").string() << "\"]}}";
+    std::ofstream(fixture / "systems/gb.json")
+        << R"({"id":"gb","name":"Game Boy","rom_extensions":[".gb"],"launch_type":"exec","launch_template":"{rom_path}"})";
+    std::ofstream(fixture / "roms/fixture.gb") << "synthetic";
+    gb::db::Database jobs;
+    Expect(jobs.Open(local.db_path) && jobs.InitSchema(), "isolated job catalog");
+    const std::vector<std::pair<ToolAction, std::string>> expected = {
+        {ToolAction::RescanLibrary, "scan 1 ok"}, {ToolAction::RefreshArtwork, "artwork refresh complete"},
+        {ToolAction::IdentifyMetadata, "jobs ok=1 err=0"}, {ToolAction::RunQueuedJobs, "ran jobs ok=1 err=0"}};
+    for (const auto& [action, result] : expected) {
+      LibraryState job;
+      job.db_ready = true;
+      job.settings.menu_sounds = false;
+      job.settings.scrape_provider = "none";
+      gb::ui::UIState screen;
+      screen.screen = Screen::Tools;
+      if (action == ToolAction::RunQueuedJobs) jobs.EnqueueJob("identify", "{}");
+      for (size_t i = 0; i < std::size(kTools) && kTools[job.tools_selected].action != action; ++i)
+        HandleButton(Button::Down, screen, job, jobs, local);
+      HandleButton(Button::A, screen, job, jobs, local);
+      Expect(job.pending_tool_action == action && job.status.ends_with("..."), "job queues feedback");
+      HandleButton(Button::B, screen, job, jobs, local);
+      Expect(screen.screen == Screen::Tools, "pending tool blocks accidental input");
+      job.tools_selected = 0;  // Simulate UI cursor changes after queueing.
+      int polls = 0;
+      RunUiLoop([&](gb::platform::InputFrame& input, int) {
+          if (++polls > 1) input.quit_requested = true;
+          return false;
+        }, [](const gb::render::Surface240&) {}, [](int, std::string&) { return 0; },
+        [](std::string&) { return 0; }, nullptr, jobs, job, local);
+      Expect(job.status == result && !job.pending_tool_action, "deferred action runs by ID, independent of cursor");
+    }
+  }
+  {
     LibraryState tool_lib;
     tool_lib.settings.menu_sounds = false;
     gb::ui::UIState tool_ui;
     tool_ui.screen = Screen::Tools;
-    tool_lib.tools_selected = 4;
+    const auto rows = BuildToolsRows(tool_lib);
+    tool_lib.tools_selected = std::find(rows.begin(), rows.end(), "Export Diagnostics") - rows.begin();
     HandleButton(Button::A, tool_ui, tool_lib, db, args);
-    Expect(tool_lib.pending_tool_action == 4 && tool_lib.status == "Exporting diagnostics...",
+    Expect(tool_lib.pending_tool_action == ToolAction::ExportDiagnostics && tool_lib.status == "Exporting diagnostics...",
         "slow tools queue feedback before touching disk");
     Args tool_args = args;
     tool_args.diagnostics_dir = (dir / "diagnostics").string();
@@ -521,6 +817,34 @@ fi
   Expect(ui.screen == Screen::LaunchOptions && lib.launch_options_game_id == metroid, "options use contextual game's identity");
   press(Button::B); press(Button::B);
   Expect(ui.screen == Screen::GameList && lib.games[lib.game_selected].id == metroid, "back restores exact game");
+  SavePreview(previews, "rc5-back-from-options", ui, lib);
+  {
+    LibraryState browser;
+    browser.settings.show_diagnostics = false;
+    browser.status = "Game launch options";
+    for (int n = 1; n <= 3; ++n) {
+      browser.games.push_back(lib.games[n - 1]);
+      const auto [titles, center] = GameBrowserWindow(browser);
+      Expect(titles.size() == static_cast<size_t>(n) && titles[center] == "Chrono Trigger",
+             "carousel centers first title");
+      if (n > 1) Expect(titles.front() == browser.games.back().title, "first previous wraps");
+      if (n > 2) Expect(titles.back() == "Super Metroid", "first next title");
+      SavePreview(previews, n == 1 ? "rc5-one-game" : n == 2 ? "rc5-two-games" : "rc5-three-games",
+                  ui, browser);
+      HandleButton(Button::Up, ui, browser, db, args);
+      Expect(browser.game_selected == n - 1, "carousel wraps from first to last");
+      const auto [end, last] = GameBrowserWindow(browser);
+      Expect(end[(last + 1) % n] == "Chrono Trigger", "last next wraps to first");
+      HandleButton(Button::Down, ui, browser, db, args);
+      Expect(browser.game_selected == 0, "carousel wraps from last to first");
+    }
+    gb::render::Surface240 clean, stale;
+    DrawScreen(stale, ui, gb::render::DefaultTheme(), 100, browser);
+    browser.status.clear();
+    DrawScreen(clean, ui, gb::render::DefaultTheme(), 100, browser);
+    Expect(std::equal(clean.Pixels() + 199 * 240, clean.Pixels() + 208 * 240,
+                      stale.Pixels() + 199 * 240), "old menu status never covers the next game's name");
+  }
   press(Button::B); press(Button::A);
   Expect(lib.games[lib.game_selected].id == metroid, "reopening console preserves game");
   press(Button::Right); press(Button::Left);
@@ -538,6 +862,39 @@ fi
   std::ofstream(save_dir / "current.auto") << "save";
   std::ofstream(save_dir / "previous.auto") << "previous";
   db.UpdateLastPlayed(metroid, 123456789);
+  {
+    using gb::ui::HomeIndex;
+    using gb::ui::HomeItem;
+    for (auto where : {HomeItem::Favorites, HomeItem::Recent, HomeItem::Favorites}) {
+      press(Button::B); press(Button::B);
+      ui.home_selected = HomeIndex(where); press(Button::A);
+      Expect(ui.screen == Screen::GameList && lib.games.size() == 1 &&
+             lib.games[lib.game_selected].id == metroid, "saved lists keep their own games");
+      std::string error;
+      Expect(gb::core::SaveBrowseState(args.db_path, lib.browse, error), "save entered game list");
+      LibraryState reboot;
+      reboot.db_ready = true;
+      LoadSystems(db, reboot);
+      RestoreBrowse(args, db, reboot);
+      gb::ui::UIState home;
+      home.home_selected = HomeIndex(HomeItem::Browse);
+      HandleButton(Button::A, home, reboot, db, args);
+      Expect(home.screen == Screen::Systems && reboot.game_list_view == GameListView::System &&
+             reboot.systems[reboot.system_selected].id == "snes", "Browse after reboot opens remembered system");
+      HandleButton(Button::A, home, reboot, db, args);
+      Expect(reboot.games.size() == 4 && reboot.games[reboot.game_selected].id == metroid,
+             "reboot preserves per-system game IDs");
+      if (where == HomeItem::Favorites) { press(Button::Start); choose(GameAction::Home); }
+      else press(Button::B);
+      Expect(ui.screen == Screen::Home, "saved list returns to main menu");
+      ui.home_selected = HomeIndex(HomeItem::Browse); press(Button::A);
+      Expect(ui.screen == Screen::Systems && lib.browse.view == "system" &&
+             lib.browse.selected_games["favorites"] == metroid, "Browse ignores prior list, preserving cursor");
+      press(Button::A);
+      Expect(lib.games.size() == 4 && lib.games[lib.game_selected].id == metroid &&
+             lib.games[lib.game_selected].is_favorite, "system keeps its own selection and favorite");
+    }
+  }
   ui.screen = Screen::Home; ui.home_selected = gb::ui::HomeIndex(gb::ui::HomeItem::Continue);
   RefreshContinue(db, lib, ui);
   Expect(ui.continue_available && ui.continue_title == "Super Metroid", "last game featured");
@@ -746,7 +1103,7 @@ fi
     ApplyUpdateStatus(updater, scheduled);
     finish_games();
     Expect(updater.game_updates.offers.size() == 1 && updater.update_notice_announced &&
-        BuildToolsRows(updater)[8].find("READY") != std::string::npos,
+        BuildToolsRows(updater).front() == "System Update [READY]",
         "timer check announces installed game updates even with a current system");
     ApplyUpdateStatus(updater, scheduled);
     Expect(!UpdaterBusy(updater) && updater.nest->Installed().at("test-game").installed_version == "1.0.0",

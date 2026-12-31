@@ -162,6 +162,8 @@ void FbdevPresenter::Present(const render::Surface240& surface) {
   if (!map_) {
     return;
   }
+  // A transient DRM modeset failure must not leave a black screen on wake.
+  if (asleep_) SetPanelSleep(false);
 
   if (xres_ != surface.Width() || yres_ != surface.Height()) {
     BlitScaled(surface);
@@ -191,7 +193,20 @@ void FbdevPresenter::Present(const render::Surface240& surface) {
   repaint_ = false;
 }
 
+void FbdevPresenter::SetPanelSleep(bool asleep) {
+  if (!spi_panel_ || fd_ < 0 || asleep == asleep_) return;
+  // DRM fbdev DPMS runs the panel's disable/enable hooks, including its
+  // GPIO backlight. A black framebuffer alone keeps the light on.
+  if (ioctl(fd_, FBIOBLANK, asleep ? FB_BLANK_POWERDOWN : FB_BLANK_UNBLANK) == 0) {
+    asleep_ = asleep;
+    if (!asleep) Invalidate();
+  } else {
+    core::Log(core::LogLevel::Warn, "SPI display power change failed: " + std::string(strerror(errno)));
+  }
+}
+
 void FbdevPresenter::Shutdown() {
+  SetPanelSleep(false);
   if (map_) {
     munmap(map_, map_len_);
     map_ = nullptr;

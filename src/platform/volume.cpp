@@ -87,7 +87,7 @@ int AdjustPcmVolume(bool up, const fs::path& state_file) {
 
 bool RestorePcmVolume(const fs::path& state_file) {
   const int percent = SavedPercent(state_file);
-  return percent < 0 || Mixer(std::to_string(percent) + "%") >= 0;
+  return Mixer(std::to_string(percent < 0 ? 90 : percent) + "%") >= 0;
 }
 
 std::future<void> WaitForAudioOutput() {

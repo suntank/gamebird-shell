@@ -11,6 +11,11 @@ here=$(cd "$(dirname "$0")" && pwd)
 vm="$here/../gamebird-vm"
 boots=${GAMEBIRD_SMOKE_BOOTS:-2}
 [[ "$boots" == 1 || "$boots" == 2 ]] || exit 2
+access_test=${GAMEBIRD_SMOKE_NETWORK_ACCESS_TEST:-}
+if [[ -n "$access_test" && ( ! -f "$access_test" || ${GAMEBIRD_SMOKE_SWITCHES:-1} != 1 ) ]]; then
+    echo 'Supply an ARM network_access_vm executable and enable GAMEBIRD_SMOKE_SWITCHES=1.' >&2
+    exit 2
+fi
 command -v ffmpeg >/dev/null || { echo 'ffmpeg is required for the framebuffer snapshots' >&2; exit 1; }
 export GAMEBIRD_VM_DIR=${GAMEBIRD_VM_DIR:-$(mktemp -d -t gamebird-smoke.XXXXXXXX)}
 mkdir -p "$GAMEBIRD_VM_DIR"
@@ -24,6 +29,11 @@ stage="$out/probe"
 mkdir -p "$stage/scripts/init-bottom"
 install -m 0755 "$vm/guest-init-bottom.sh" "$stage/vm-default"
 install -m 0644 "$here/smoke-guest.py" "$stage/vm-check.py"
+probe_files=(vm-default vm-check.py scripts/init-bottom/gamebird-vm)
+if [[ -n "$access_test" ]]; then
+    install -m 0755 "$access_test" "$stage/vm-access"
+    probe_files+=(vm-access)
+fi
 cat > "$stage/scripts/init-bottom/gamebird-vm" <<'GUEST'
 #!/bin/sh
 set -eu
@@ -31,6 +41,10 @@ set -eu
 units="$rootmnt/etc/systemd/system"
 mkdir -p "$units/gbshell.service.d" "$units/multi-user.target.wants"
 cp /vm-check.py "$rootmnt/etc/gamebird/vm-check.py"
+if [ -x /vm-access ]; then
+    cp /vm-access "$rootmnt/etc/gamebird/vm-access"
+    chmod 0755 "$rootmnt/etc/gamebird/vm-access"
+fi
 cat > "$units/gbshell.service.d/99-vm.conf" <<'UNIT'
 [Service]
 ExecStart=
@@ -55,7 +69,7 @@ GUEST
 chmod 0755 "$stage/scripts/init-bottom/gamebird-vm"
 (
     cd "$stage"
-    printf '%s\n' vm-default vm-check.py scripts/init-bottom/gamebird-vm |
+    printf '%s\n' "${probe_files[@]}" |
         cpio --quiet --owner=0:0 -o -H newc | gzip -n
 ) >> "$out/machine/initramfs8"
 
@@ -107,4 +121,7 @@ if boot == "2":
     print("Verified persistent machine identity across two boots")
 PY
     [[ $result == 0 ]] || { echo "QEMU exited with $result" >&2; exit "$result"; }
+    if [[ -n "$access_test" && "$boot" == "$boots" ]]; then
+        grep -q 'GBSMOKE SAMBA UI PASS' "$serial" || { echo 'Missing Network Access UI test' >&2; exit 1; }
+    fi
 done

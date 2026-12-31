@@ -122,7 +122,7 @@ void DrawWifi(render::Surface240& surface,
               const std::string& password_or_country,
               const int keyboard_page,
               const std::string& status, bool setup) {
-  if (view == WifiView::Overview) {
+  if (view == WifiView::Overview || view == WifiView::Connected) {
     Header(surface, theme, "WI-FI");
     surface.FillRect(16, 42, 208, 62, theme.bg);
     surface.StrokeRect(16, 42, 208, 62, theme.panel_border);
@@ -138,6 +138,13 @@ void DrawWifi(render::Surface240& surface,
       widgets::DrawContentText(surface, 25, 82, ipv4, theme.text, 2);
     } else if (connected) {
       widgets::DrawContentText(surface, 25, 86, "No IPv4 address", theme.text_dim, 1);
+    }
+
+    if (view == WifiView::Connected) {
+      widgets::DrawReadableText(surface, 26, 126, "Wi-Fi connected", theme.success);
+      widgets::DrawContentText(surface, 26, 151, "Time zone is next", theme.text, 1);
+      widgets::DrawMenuFooter(surface, theme, "B:BACK");
+      return;
     }
 
     const std::vector<std::string> rows = {

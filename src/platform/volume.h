@@ -9,7 +9,7 @@ namespace gb::platform {
 int ReadPcmVolume();
 int AdjustPcmVolume(bool up, const std::filesystem::path& state_file);
 
-// Missing or invalid state leaves the mixer alone. Retry only if ALSA isn't ready.
+// Restore a valid saved value or the 90% handheld default. Retry if ALSA isn't ready.
 bool RestorePcmVolume(const std::filesystem::path& state_file);
 
 // A running PulseAudio/PipeWire server may reset PCM after ALSA startup.

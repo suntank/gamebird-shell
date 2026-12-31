@@ -16,6 +16,7 @@ class FbdevPresenter {
   bool Init(const std::string& fbdev_path);
   void Present(const render::Surface240& surface);
   void Invalidate() { repaint_ = true; }
+  void SetPanelSleep(bool asleep);
   void Shutdown();
 
   [[nodiscard]] bool IsReady() const;
@@ -44,6 +45,7 @@ class FbdevPresenter {
   int tty_fd_ = -1;
   bool tty_graphics_mode_ = false;
   bool spi_panel_ = false;
+  bool asleep_ = false;
   bool repaint_ = true;
 };
 

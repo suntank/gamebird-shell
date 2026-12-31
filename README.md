@@ -19,23 +19,18 @@ This repository now includes Milestone 7 foundations:
 - Per-system game list loaded from SQLite
 - Recent and Favorites library views backed by launch/favorite state
 - Game Details screen backed by system and local metadata
-- Favorite/hidden toggles persisted to SQLite (`X`/`Y`)
+- Favorite and visibility choices saved from the game menu
 - `gblaunch` helper with template expansion and execve-style launch
-- `A` launch from game list with return-to-UI lifecycle
+- Game menu with launch, resume and per-game options
 - `last_played` timestamp update after launched process exits
 - Background job queue in SQLite (`jobs` table + status transitions)
 - `gblibd` worker modes: `--jobs-once` and `--daemon`
 - Implemented job types: `scan`, `identify`, `scrape`, `download_art`, and `build_thumb`
 - Local heuristic metadata provider populating `game_metadata`
 - Runtime settings persistence (`show_diagnostics`, `show_hidden_games`)
-- Interactive Settings screen with save support
-- Interactive Tools screen actions:
-  - Rescan library
-  - Identify metadata
-  - Rebuild thumbnails (placeholder pipeline job)
-  - Run queued jobs
-  - Export diagnostics text report
-  - Manage Wi-Fi, Samba ROM sharing and SSH
+- Settings with a save shortcut and a configurable screensaver
+- Tools for updates, wireless devices, input, network access, RetroArch,
+  library maintenance, diagnostics and the local console
 - Native Game Bird Nest store, integrated into the Start menu (no Python or
   Pygame needed for Nest)
 
@@ -53,23 +48,27 @@ cmake --build build -j
 ./build/gbshell --presenter sdl --db ./data/catalog.db --defaults ./config/defaults.json --systems-dir ./config/systems.d --settings ./config/user_settings.json --scale 3
 ```
 
-Controls:
+### Menu controls
 
-- D-pad / Arrow keys: navigate
-- `A` / `Z`: open the selected item or choose a menu action
-- `B` / `X`: return to the previous screen
-- `Start` / Enter: open or close the contextual menu (game menu while browsing
-  games, system menu on the console carousel, main menu from settings/tools)
-- `Select` / Backspace: shortcut to the console carousel
-- On the handheld, hold physical Start for about one second to show
-  battery/volume status, then use D-pad Up/Down for volume
-- `Esc`: quit
-- Settings screen: `A` toggles/saves the selected option
-- Tools screen: `A` runs the selected action
-- Input Setup: `A` starts remapping, `Y` opens the live input test, and `X`
-  clears the active profile
-- Live Input Test: press each control to mark it; `Select` returns (B is tested
-  as an input here)
+| Button | Keyboard | Action |
+| --- | --- | --- |
+| D-pad | Arrow keys | Move the selection |
+| A | D | Choose the highlighted item |
+| B | S | Go back |
+| X / Y | W / A | Use the shortcuts shown on screen |
+| Start | Enter | Open the game or system menu, or return to Home from Settings and Tools |
+| Select | Shift | Open Systems while browsing |
+
+On the handheld, hold **Start** for about a second to show battery and
+volume, then press **Up** or **Down** to adjust volume. **Esc** goes back
+on the handheld and quits the SDL desktop preview.
+
+Open **Tools → Input Setup** to configure a controller. **A** starts
+remapping, **Y** opens the live input test and **X** clears the active
+profile. In the test, press each control to mark it, including **B**.
+Press **Select** to return to Input Setup, then **B** to return to Tools.
+**Tools → Bluetooth Pads** switches Bluetooth controller input between
+**AUTO** and **OFF**.
 
 ### First-time setup
 
@@ -80,9 +79,12 @@ Nest family filter. Each step has a way to continue without changes. Press
 First-time setup** at any time to run it again. The last page offers Home
 and Nest. Replays return to Settings unless you choose Nest.
 
-- Wi-Fi uses the same controls as **Tools → Wi-Fi**. Press **B** from its
-  overview to return to setup. A connection already submitted to the system
-  can finish in the background.
+- Choose a Wi-Fi network. For a protected network, press **A** to type
+  letters, **Y** to delete and **X** to join. Once your network connects,
+  setup shows a confirmation and moves to the time zone. If joining fails,
+  choose the network again to retry. Press **B** from the Wi-Fi overview
+  to return to setup. A submitted connection can finish in the background.
+  **Tools → Wi-Fi** stays on the Wi-Fi screen until you go back.
 - Open **Set Wi-Fi country** and choose the country where you are using the
   handheld. The list starts on your current region or **US  United States**
   on a fresh card. Up and Down move one row, Left and Right move a page,
@@ -98,13 +100,28 @@ and Nest. Replays return to Settings unless you choose Nest.
 
 ### Copy games over Wi-Fi
 
-Connect to a trusted Wi-Fi network. Open **Tools → Network Access** and
-select **Samba ROM share**. Press **A**, check the prompt and press **X**
-to confirm. Save the generated password before it disappears after 90 seconds.
+On a trusted Wi-Fi network, open **Tools → Network Access** and select
+**Samba ROM share**. Press **A** and review the access prompt.
+
+- Press **X** to enable sharing with a generated password. Type both lines
+  together, including all digits and symbols. The words are lowercase. Save
+  it now. **X** restarts the five-minute timer and **B** hides it for good.
+- Press **Y** instead to enter your own 10–64 character password. Use the
+  D-pad and **A** to type, **Select** to switch pages, **Y** to delete,
+  **Start** to show or hide, **X** to save and **B** to cancel. An attached
+  keyboard uses the US layout. Press **Tab** to check the entry, **Enter**
+  to save or **Esc** to cancel. Spaces are fine between characters.
+
+**Local OK** means the handheld successfully signed in to its own share.
 Use the displayed address and the username `gamebird` on your computer.
 
 - In Windows File Explorer, enter `\\<ip>\GameBird` in the address bar.
 - In Finder's Connect to Server or a Linux file manager, use `smb://<ip>/GameBird`.
+
+If the computer reuses an old login, finish copying, disconnect from the
+share and remove only the saved credential for this address. In Windows,
+choose **Use a different account** if prompted. A hidden password cannot be
+retrieved. Press **Y** on the service to replace it.
 
 Copy your game files to the correct system folder, such as `n64`, `snes`
 or `psx`. Choose **Tools → Rescan Library** when copying is finished.
@@ -112,18 +129,28 @@ Install Game Bird titles through Nest to keep them connected to the store.
 
 **SSH admin login** is a separate option in Network Access. It grants
 administrator access on the kit. Use `ssh gamebird@<ip>` with the separate
-password displayed on the handheld. Both services start off and remember
+password generated or entered for SSH. Both services start off and remember
 the owner's choice across restarts. **X** refreshes the address and service
 state. **Y** starts a password change. To turn a service off, press **A**
 and confirm with **X**. Finish transfers and log out before turning access off.
 
 See [installation and hardware checks](docs/setup.md) for the required system files.
 
-### Menu effects
+### Settings and menu effects
 
 **Settings → Menu Sounds** and **Settings → Menu Animations** are independent.
-Both start on, including for existing settings files. Press A to try a change,
-then choose **Save Settings** to keep it after a restart.
+Both start on, including for existing settings files. Press **A** to try a
+change. Press **X** (the top face button on Game Bird) from any Settings row
+or choose **Save Settings**. The confirmation appears below the list and
+your cursor stays in place. Press **B** to discard unsaved changes and go back.
+
+**Settings → Screensaver** cycles through one, three, five or ten minutes
+and **Off**. The default is three minutes of inactivity in the handheld
+menus or Nest. The display sleeps after ten minutes total, or eleven
+minutes if the screensaver starts at ten. Press a button to wake the
+display, then release it before navigating. TV mode stays awake.
+When the optional Tweetrix V2 movie is absent, Settings shows **Screen sleep**
+instead. The panel still sleeps at ten minutes.
 
 Repeated directions cycle through three pitches. Adding a favorite gives
 you a brief burst of gold stars. On Home, the bird occasionally blinks and
@@ -428,10 +455,13 @@ The kit supports GB, GBC, GBA, NES and Genesis cartridges alongside SNES, N64
 and PlayStation. See the [folder, control and scaling guide](tools/kit/RC1-update.md#using-the-library)
 and [source and licenses](docs/third-party/cartridge-cores.md).
 
-The Systems screen is a left/right console carousel. Press `A` to enter its
-cover browser, use up/down to move through games, and use left/right to switch
-consoles without leaving the cover view. The selected game's cover fills the
-upper portion of the display, with the previous/current/next titles below it.
+**Browse Games** always opens Systems, even after a restart or a visit to
+Favorites or Recent. Each list remembers its selected game. Press **A** to
+open a system, **Up** or **Down** to cycle through games and **Left** or
+**Right** to switch systems. The titles below the cover show the previous
+game, the selection and the next game, wrapping at either end. Press **A**
+or **Start** to open the game menu. Choose **Launch options** there to
+adjust settings for that game.
 The kit draws its own console artwork and labels. Custom artwork overrides
 the defaults independently at these paths.
 
@@ -608,13 +638,19 @@ discover and download shell builds. Do not ship a reusable private-repository
 token in an image: a purchaser can recover it. A private project should instead
 publish signed release artifacts through a public, read-only update channel.
 
-Milestone 7 settings and tools:
+### Tools and local console
 
-1. Open `Settings` from Home.
-2. Toggle runtime options (`show diagnostics`, `show hidden games`).
-3. Save settings to `--settings` path.
-4. Open `Tools` from Home to run maintenance actions.
-5. Diagnostics export writes to `--diagnostics-dir` (default `./data`).
+Open **Tools** and press **A** on a maintenance action. **Export Diagnostics**
+writes a report to `--diagnostics-dir` (default `./data`). Settings are
+saved to the file specified by `--settings`.
+
+To use the local command line, connect a USB keyboard or pair a Bluetooth
+keyboard, choose **Tools → Exit to Console** and press **A** again to
+confirm. **B** cancels. On the kit, the console runs as `gamebird` on
+`tty1`. Type `exit` and press **Enter** to return to the menu. If the last
+keyboard disconnects, the console closes and the menu restarts. Without a
+usable keyboard or local text terminal, the normal one-second service
+restart still applies.
 
 ## Planned next milestones
 

@@ -1,11 +1,15 @@
 """Test opt-in access against temporary storage and simulated service starts."""
 
+import argparse
 from contextlib import redirect_stdout
+import getpass
 import importlib.util
 import io
 import os
 from pathlib import Path
 import re
+import runpy
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -19,6 +23,54 @@ spec = importlib.util.spec_from_file_location("access", PROJECT / "scripts/gameb
 access = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(access)
 PASSWORD = b"ABCD%1234#XYZ!\n"
+
+
+@unittest.skipUnless(hasattr(os, "memfd_create"), "requires Linux memfd")
+class ShareClientTest(unittest.TestCase):
+    def setUp(self):
+        self.client = runpy.run_path(str(PROJECT / "tools/kit/check-share.py"))
+
+    def test_reject_non_lan_and_non_address_targets(self):
+        validate = self.client["private_address"]
+        for value in ("localhost", "127.0.0.1", "203.0.113.15", "::1", "10.0.0.2; other"):
+            with self.assertRaises(argparse.ArgumentTypeError):
+                validate(value)
+        for value in ("10.0.0.2", "172.16.1.9", "192.168.0.20", "169.254.9.7"):
+            self.assertEqual(validate(value), value)
+
+    def test_fresh_client_has_only_private_stdin_and_unique_test_file(self):
+        names = set()
+        output = io.StringIO()
+
+        def client(args, *, cwd, stdin, capture_output, timeout):
+            self.assertEqual(args[:-1], ["smbclient", "//10.0.0.2/GameBird", "--use-kerberos=off",
+                                         "-A", "/dev/stdin", "-c"])
+            match = re.fullmatch(r"put sample (gb-check-[0-9a-f]{32}\.txt); get \1 received; del \1",
+                                 args[-1])
+            self.assertIsNotNone(match)
+            self.assertNotIn(match[1], names)
+            names.add(match[1])
+            self.assertEqual(stdin.read(), b"username = gamebird\npassword = " + PASSWORD)
+            self.assertEqual(os.fstat(stdin.fileno()).st_mode & 0o777, 0o600)
+            self.assertEqual(os.listdir(cwd), ["sample"])
+            self.assertTrue(capture_output and timeout > 0)
+            (Path(cwd) / "received").write_bytes((Path(cwd) / "sample").read_bytes())
+            return subprocess.CompletedProcess(args, 0, PASSWORD, PASSWORD)
+
+        with mock.patch.object(getpass, "getpass", return_value=PASSWORD.decode().strip()), \
+             mock.patch.object(subprocess, "run", side_effect=client), redirect_stdout(output):
+            for _ in range(2):
+                self.client["check_share"]("smbclient", "10.0.0.2")
+        self.assertEqual(len(names), 2)
+        self.assertNotIn(PASSWORD.decode().strip(), output.getvalue())
+
+    def test_fresh_client_reports_only_status_on_failure(self):
+        result = subprocess.CompletedProcess([], 1, PASSWORD, b"NT_STATUS_LOGON_FAILURE")
+        with mock.patch.object(getpass, "getpass", return_value=PASSWORD.decode().strip()), \
+             mock.patch.object(subprocess, "run", return_value=result), \
+             self.assertRaisesRegex(RuntimeError, "NT_STATUS_LOGON_FAILURE") as error:
+            self.client["check_share"]("smbclient", "10.0.0.2")
+        self.assertNotIn(PASSWORD.decode().strip(), str(error.exception))
 
 
 class AccessTest(unittest.TestCase):

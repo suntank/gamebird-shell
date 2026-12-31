@@ -27,6 +27,7 @@ class SetupController {
   bool Tick();
   Action HandleButton(platform::Button button);
   void ReturnFromWifi(bool connected);
+  void FinishWifi();
   void ReturnFromFamily(bool enabled);
   void FamilyUnavailable();
   MenuPosition Position() const;

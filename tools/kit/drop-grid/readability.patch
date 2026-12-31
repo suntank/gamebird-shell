@@ -1,0 +1,375 @@
+--- a/main.py
++++ b/main.py
+@@ -20,11 +20,11 @@
+ SIZE = 480
+ BG = (9, 14, 26)
+-PANEL = (17, 26, 42)
+-BORDER = (38, 55, 75)
+-WHITE = (232, 243, 250)
+-MUTED = (137, 157, 178)
+-CYAN = (75, 221, 239)
+-LIME = (197, 242, 111)
+-CORAL = (255, 125, 117)
++PANEL = (24, 39, 61)
++BORDER = (60, 86, 112)
++WHITE = (244, 250, 255)
++MUTED = (184, 204, 225)
++CYAN = (78, 224, 246)
++LIME = (194, 248, 102)
++CORAL = (255, 146, 141)
+ KEYS = [
+     {pygame.K_LEFT: 'left', pygame.K_RIGHT: 'right', pygame.K_DOWN: 'down',
+@@ -151,7 +151,17 @@
+         key = (size, bold)
+         if key not in self.fonts:
+-            self.fonts[key] = pygame.font.SysFont('dejavusans', size, bold=bold)
++            # The image ships DejaVu Sans. Fontconfig may pick a condensed
++            # variant, or SDL can silently fall back to a much smaller font.
++            face = 'DejaVuSans-Bold.ttf' if bold else 'DejaVuSans.ttf'
++            path = Path('/usr/share/fonts/truetype/dejavu') / face
++            self.fonts[key] = (pygame.font.Font(str(path), size) if path.exists()
++                               else pygame.font.SysFont('dejavusans', size, bold=bold))
+         return self.fonts[key]
+
++    def fit(self, text, width, size, bold=True):
++        while size > 22 and self.font(size, bold).size(str(text))[0] > width:
++            size -= 1
++        return size
++
+     def text(self, text, x, y, size=15, color=WHITE, bold=False, align='left', width=None):
+         text = str(text)
+@@ -169,5 +179,5 @@
+     def card(self, rect, fill=PANEL, border=BORDER, radius=10):
+         pygame.draw.rect(self.canvas, fill, rect, border_radius=radius)
+-        pygame.draw.rect(self.canvas, border, rect, 1, border_radius=radius)
++        pygame.draw.rect(self.canvas, border, rect, 2, border_radius=radius)
+
+     def make_background(self):
+@@ -175,5 +185,5 @@
+         for y in range(SIZE):
+             t = y / SIZE
+-            pygame.draw.line(surface, (int(12 - 5*t), int(23 - 10*t), int(39 - 14*t)), (0, y), (SIZE, y))
++            pygame.draw.line(surface, (int(16 - 10*t), int(34 - 22*t), int(58 - 34*t)), (0, y), (SIZE, y))
+         return surface
+
+@@ -185,6 +195,6 @@
+         surf = pygame.Surface((cell, cell), pygame.SRCALPHA)
+         if ghost:
+-            pygame.draw.rect(surf, (*color, 35), (1, 1, cell-2, cell-2), border_radius=2)
+-            pygame.draw.rect(surf, (*color, 160), (1, 1, cell-2, cell-2), 1, border_radius=2)
++            pygame.draw.rect(surf, (*color, 50), (1, 1, cell-2, cell-2), border_radius=2)
++            pygame.draw.rect(surf, (*color, 200), (1, 1, cell-2, cell-2), 2, border_radius=2)
+         else:
+             dark = tuple(int(c * .44) for c in color)
+@@ -736,16 +746,32 @@
+         return y + min(len(lines), max_lines) * (size + 4)
+
++    def eyebrow(self, title):
++        for i, color in enumerate((CYAN, LIME, COLORS['T'])):
++            pygame.draw.rect(self.canvas, color, (16 + i * 16, 20, 12, 14), border_radius=2)
++        self.text(title, 70, 11, 24, CYAN, True, width=394)
++
+     def header(self, eyebrow, title, subtitle=''):
+-        self.text(eyebrow, 16, 10, 22, CYAN, True, width=448)
+-        self.text(title, 14, 40, 44, WHITE, True, width=450)
+-        if subtitle: self.text(subtitle, 16, 103, 26, MUTED, width=448)
+-        pygame.draw.line(self.canvas, BORDER, (16, 141), (464, 141), 2)
++        self.eyebrow(eyebrow)
++        size = self.fit(title, 448, 46)
++        self.text(title, 14, 42, size, WHITE, True, width=450)
++        if subtitle:
++            self.text(subtitle, 16, 102, self.fit(subtitle, 448, 27, False), MUTED, width=448)
+
+     def footer(self, hint='A Select   B Back', detail=''):
+-        pygame.draw.line(self.canvas, BORDER, (16, 438), (464, 438), 2)
+-        self.text(hint, 16, 447, 24, MUTED, width=350 if detail else 448)
+-        if detail: self.text(detail, 464, 447, 24, CYAN, True, 'right')
++        pygame.draw.line(self.canvas, BORDER, (16, 432), (464, 432), 2)
++        right = 464
++        if detail:
++            right = self.text(detail, right, 440, 25, CYAN, True, 'right').left - 12
++        x = 16
++        for part in hint.split('   '):
++            key, _, action = part.partition(' ')
++            if key in ('A', 'B'):
++                pygame.draw.circle(self.canvas, LIME if key == 'A' else CORAL, (x + 16, 456), 16)
++                self.text(key, x + 16, 442, 23, BG, True, 'center')
++                x += 40
++                part = action
++            x = self.text(part, x, 440, 25, WHITE, True, width=right-x).right + 24
+
+-    def buttons(self, options, y=154, step=66, x=16, width=448, visible=4):
++    def buttons(self, options, y=148, step=70, x=16, width=448, visible=4):
+         count = min(visible, len(options))
+         first = max(0, min(self.selection - count // 2, len(options) - count))
+@@ -754,33 +780,44 @@
+             label, value = label if isinstance(label, tuple) else (label, '')
+             selected = index == self.selection
+-            rect = pygame.Rect(x, y + row * step, width, step - 6)
+-            self.card(rect, (29, 51, 64) if selected else PANEL, CYAN if selected else BORDER, 8)
+-            if selected: pygame.draw.rect(self.canvas, CYAN, (x + 1, rect.y + 10, 4, rect.h - 20))
+-            self.text(label, x + 16, rect.y + (rect.h - 34) // 2, 28,
+-                      WHITE if selected else MUTED, selected, width=width - (148 if value else 48))
++            rect = pygame.Rect(x, y + row * step, width, step - 8)
++            color = BG if selected else WHITE
++            self.card(rect, CYAN if selected else PANEL, CYAN if selected else BORDER, 10)
++            if selected:
++                # A filled arrow keeps focus apparent even without color.
++                mid = rect.centery
++                pygame.draw.polygon(self.canvas, BG, [(x+14, mid-11), (x+28, mid), (x+14, mid+11)])
++            available = width - (148 if value else 54)
++            size = self.fit(label, available, 34)
++            self.text(label, x + 38, rect.centery - self.font(size, True).get_height() // 2,
++                      size, color, True, width=available)
+             if value:
+-                self.text(value, x + width - 16, rect.y + (rect.h - 34) // 2, 28,
+-                          LIME if selected else CYAN, True, 'right', 120)
++                self.text(value, rect.right - 16, rect.centery - self.font(30, True).get_height() // 2,
++                          30, BG if selected else LIME, True, 'right', 100)
+             self.mouse_targets.append((rect, index))
+         if len(options) > count:
+-            track = pygame.Rect(x + width + 5, y, 4, count * step - 6)
+-            pygame.draw.rect(self.canvas, BORDER, track, border_radius=2)
++            track = pygame.Rect(x + width + 5, y, 6, count * step - 8)
++            pygame.draw.rect(self.canvas, BORDER, track, border_radius=3)
+             thumb_height = max(16, track.h * count // len(options))
+             thumb_y = track.y + (track.h - thumb_height) * first // (len(options) - count)
+-            pygame.draw.rect(self.canvas, CYAN, (track.x, thumb_y, track.w, thumb_height), border_radius=2)
++            pygame.draw.rect(self.canvas, CYAN, (track.x, thumb_y, track.w, thumb_height), border_radius=3)
+
+     def draw_menu(self):
+-        self.text('GAMEBIRD', 16, 12, 24, CYAN, True)
+-        self.text('DROP', 12, 42, 58, WHITE, True)
+-        self.text('GRID', 205, 42, 58, LIME, True)
+-        self.buttons(self.menu_options(), 138, 72)
+-        self.footer('A Play   D-pad Scroll', f'{self.selection + 1}/8')
++        self.eyebrow('GAME BIRD')
++        word = self.text('DROP', 12, 42, 58, WHITE, True)
++        self.text('GRID', word.right + 4, 42, 58, LIME, True)
++        # A miniature playfield made from the same tiles as the board.
++        for row, cells in enumerate((' TTT ', '  T  ', '     ', 'OO  L', 'OOLLL')):
++            for col, kind in enumerate(cells):
++                if kind != ' ':
++                    self.canvas.blit(self.tile(kind, 16), (384 + col * 16, 22 + row * 16))
++        self.buttons(self.menu_options(), 124, 76)
++        self.footer('A Select   ↑↓ Scroll', f'{self.selection + 1}/8')
+
+     def draw_solo(self):
+         self.header('SOLO', 'Choose your game')
+-        self.buttons(self.menu_options(), 154, 72, visible=3)
+-        descriptions = ('Endless play. Faster every 10 lines.',
++        self.buttons(self.menu_options(), 118, 80, visible=3)
++        descriptions = ('Endless play. Speed increases every 10 lines.',
+                         'Clear 40 lines as fast as you can.', 'Return to the main menu.')
+-        self.paragraph(descriptions[self.selection], 24, 377, 432, size=24, max_lines=2)
++        self.paragraph(descriptions[self.selection], 20, 358, 440, size=26)
+         self.footer('A Start   B Back')
+
+@@ -831,60 +868,64 @@
+     def draw_play(self):
+         if self.mode == 'battle':
+-            self.text('VS', 240, 218, 26, LIME, True, 'center')
+-            for i,board in enumerate(self.boards):
+-                x,y,cell = self.layout(i)
+-                label = ('YOU' if i==self.own_index else 'RIVAL') if self.online else f'P{i+1}'
+-                self.text(label, x, 0, 24, CYAN if i==0 else LIME, True)
+-                self.text(f'{board.score:,}', x+200, 0, 26, WHITE, True, 'right', 142)
+-                self.text('N', x, 22, 22, MUTED, True)
+-                self.preview(board.queue[0], x+62, 28, 10)
+-                self.text('H', x+110, 22, 22, MUTED, True)
+-                self.preview(board.held, x+167, 28, 10)
+-                self.draw_board(board,i)
++            self.text('VS', 240, 220, 26, LIME, True, 'center')
++            for i, board in enumerate(self.boards):
++                x, y, cell = self.layout(i)
++                label = ('YOU' if i == self.own_index else 'RIVAL') if self.online else f'P{i+1}'
++                player = self.text(label, x, 0, 22, CYAN if i == 0 else LIME, True)
++                score = f'{board.score:,}'
++                room = x + 194 - player.right
++                self.text(score, x + 200, 0, 22, WHITE, True, 'right', room)
++                self.text('N', x, 23, 22, MUTED, True)
++                self.preview(board.queue[0], x + 62, 28, 10)
++                self.text('H', x + 110, 23, 22, MUTED, True)
++                if board.held:
++                    self.preview(board.held, x + 167, 28, 10)
++                else:
++                    pygame.draw.line(self.canvas, MUTED, (x+155, 37), (x+179, 37), 3)
++                self.draw_board(board, i)
+                 self.text(f'{board.lines} L', x, 454, 22, WHITE, True)
+                 self.text(f'LV {board.level+1}', x+200, 454, 22, LIME, True, 'right')
+         else:
+             board = self.boards[0]
+-            self.draw_board(board,0)
+-            self.text('Start+Select Exit',12,454,22,MUTED,width=220)
+-            self.text('SPRINT' if self.mode=='sprint' else 'MARATHON', 250, 12, 26, LIME, True)
+-            self.text('SCORE',250,59,24,MUTED,True)
+-            self.text(f'{board.score:,}',246,85,42,WHITE,True,width=220)
+-            self.text('TIME',250,145,24,MUTED,True)
+-            self.text(duration(board.elapsed),464,171,34,CYAN,True,'right')
+-            self.card((246,220,220,86))
+-            self.text('NEXT',258,225,24,MUTED,True)
+-            for i,kind in enumerate(board.queue[:3]): self.preview(kind,280+i*72,265,16)
+-            self.card((246,318,106,78))
+-            self.text('HOLD',254,321,24,MUTED,True)
+-            self.preview(board.held,299,358,18)
+-            self.card((362,318,104,78))
+-            self.text('LEVEL',370,321,24,MUTED,True)
+-            self.text(f'{board.level+1}',414,349,36,LIME,True,'center')
+-            label = f'{board.lines}/40 LINES' if self.mode=='sprint' else f'{board.lines} LINES'
+-            self.text(label,250,402,28,WHITE,True,width=216)
+-            pygame.draw.rect(self.canvas,BORDER,(250,440,214,6),border_radius=2)
+-            progress = min(1,board.lines/40) if self.mode=='sprint' else (board.lines%10)/10
+-            if progress: pygame.draw.rect(self.canvas,LIME,(250,440,int(214*progress),6),border_radius=2)
+-            self.text('START Pause',250,453,22,MUTED)
+-
+-    def dim(self):
+-        shade = pygame.Surface((SIZE,SIZE),pygame.SRCALPHA)
+-        shade.fill((3,8,17,252))
+-        self.canvas.blit(shade,(0,0))
++            self.draw_board(board, 0)
++            self.text('Start+Select Exit', 12, 454, 22, MUTED, True, width=220)
++            self.card((246, 8, 222, 48), LIME, LIME, 8)
++            self.text('SPRINT' if self.mode == 'sprint' else 'MARATHON', 357, 14, 30, BG, True, 'center')
++            self.text('SCORE', 248, 68, 25, CYAN, True)
++            score = f'{board.score:,}'
++            self.text(score, 246, 96, self.fit(score, 222, 44), WHITE, True, width=222)
++            pygame.draw.line(self.canvas, BORDER, (248, 160), (466, 160), 2)
++            self.text('TIME', 248, 174, 25, MUTED, True)
++            clock = duration(board.elapsed)
++            self.text(clock, 466, 170, self.fit(clock, 138, 32), WHITE, True, 'right', 138)
++            self.card((246, 220, 222, 84))
++            self.text('NEXT', 258, 224, 24, MUTED, True)
++            for i, kind in enumerate(board.queue[:3]):
++                self.preview(kind, 286 + i * 71, 260, 16)
++            self.card((246, 314, 106, 82))
++            self.text('HOLD', 299, 318, 24, MUTED, True, 'center')
++            self.preview(board.held, 299, 354, 17)
++            self.card((362, 314, 106, 82))
++            self.text('LEVEL', 415, 318, 24, MUTED, True, 'center')
++            self.text(board.level+1, 415, 346, 36, LIME, True, 'center')
++            label = f'{board.lines}/40 LINES' if self.mode == 'sprint' else f'{board.lines} LINES'
++            self.text(label, 248, 400, 28, WHITE, True, width=220)
++            pygame.draw.rect(self.canvas, BORDER, (248, 438, 218, 8), border_radius=3)
++            progress = min(1, board.lines/40) if self.mode == 'sprint' else (board.lines%10)/10
++            if progress:
++                pygame.draw.rect(self.canvas, LIME, (248, 438, int(218*progress), 8), border_radius=3)
++            self.text('Start Pause', 248, 454, 22, MUTED, True)
+
+     def draw_pause(self):
+-        self.draw_play(); self.dim()
+         self.text('TAKE A BREATHER',240,40,24,CYAN,True,'center')
+         self.text('Paused',240,74,54,WHITE,True,'center')
+-        self.buttons(self.menu_options(),164,78,visible=3)
++        self.buttons(self.menu_options(), 156, 86, visible=3)
+         self.footer('A Select   B Resume')
+
+     def draw_result(self):
+-        self.draw_play(); self.dim()
+         if self.mode=='battle':
+             title = 'DRAW' if self.winner is None else ('YOU WIN' if self.online and self.winner==self.own_index else 'RIVAL WINS' if self.online else f'PLAYER {self.winner+1} WINS')
+         else: title = 'SPRINT COMPLETE' if self.boards[0].won else 'RUN COMPLETE'
+-        self.text(title,240,22,40,WHITE,True,'center',448)
++        self.text(title, 240, 20, self.fit(title, 448, 44), LIME, True, 'center', 448)
+         self.paragraph(self.result_reason,24,80,432,24,max_lines=2)
+         board = self.boards[self.own_index]
+@@ -894,6 +935,6 @@
+         self.text(f'{board.lines} lines',32,241,26,LIME,True)
+         self.text(duration(board.elapsed),448,241,26,CYAN,True,'right')
+-        self.buttons(self.menu_options(),296,66,visible=2)
+-        self.footer(f'Saved as {self.profile.name}', 'A Select')
++        self.buttons(self.menu_options(), 292, 70, visible=2)
++        self.footer('A Select', f'Saved as {self.profile.name}')
+
+     def draw_settings(self):
+@@ -903,5 +944,5 @@
+                    ('Ghost piece', 'ON' if self.profile.settings['ghost'] else 'OFF'),
+                    ('Initials', self.profile.name), ('Back', '')]
+-        self.buttons(options,154,66)
++        self.buttons(options)
+         self.footer('A Change   B Back', f'{self.selection+1}/5')
+
+@@ -909,8 +950,8 @@
+         self.header('PERSONAL BESTS','Player initials','Used for new records.')
+         for i,char in enumerate(self.name_chars):
+-            self.card((42+i*136,184,124,132),border=CYAN if i==self.name_cursor else BORDER)
+-            self.text(char,104+i*136,195,80,WHITE,True,'center')
+-        self.text('Left / Right: choose',240,348,28,MUTED,align='center')
+-        self.text('Up / Down: change',240,390,28,MUTED,align='center')
++            self.card((42+i*136, 174, 124, 140), CYAN if i == self.name_cursor else PANEL)
++            self.text(char, 104+i*136, 194, 80, BG if i == self.name_cursor else WHITE, True, 'center')
++        self.text('← →  Choose a letter',240,348,28,MUTED,align='center')
++        self.text('↑ ↓  Change it',240,390,28,MUTED,align='center')
+         self.footer('A Save   B Back')
+
+@@ -922,7 +963,7 @@
+             unlocked=item['id'] in self.profile.unlocked
+             self.card((16,y,448,124),border=LIME if unlocked else BORDER,radius=6)
+-            self.text(item['title'],28,y+5,28,LIME if unlocked else WHITE,True,width=424)
+-            self.paragraph(item['description'],28,y+43,420,26,max_lines=2)
+-        self.footer('D-pad Page   B Back',f'{self.page+1}/{math.ceil(len(ACHIEVEMENTS)/ACHIEVEMENTS_PER_PAGE)}')
++            self.text(item['title'], 30, y+10, 31, LIME if unlocked else WHITE, True, width=420)
++            self.paragraph(item['description'], 30, y+51, 420, 26)
++        self.footer('↑↓ Page   B Back',f'{self.page+1}/{math.ceil(len(ACHIEVEMENTS)/ACHIEVEMENTS_PER_PAGE)}')
+
+     def draw_records(self):
+@@ -935,12 +976,12 @@
+         for row,entry in enumerate(records[first:first+4]):
+             rank=first+row+1
+-            y=154+row*66
+-            self.card((16,y,448,60),border=LIME if rank==1 else BORDER,radius=6)
+-            self.text(f'{rank:02}',28,y+5,28,LIME if rank==1 else MUTED,True)
+-            self.text(entry.get('name','AAA'),85,y+5,28,WHITE,True,width=130)
++            y=146+row*70
++            self.card((16,y,448,64),border=LIME if rank==1 else BORDER,radius=6)
++            self.text(f'{rank:02}',28,y+13,30,LIME if rank==1 else MUTED,True)
++            self.text(entry.get('name','AAA'),86,y+1,28,WHITE,True,width=130)
+             value=f'{entry.get("score",0):,}' if mode=='marathon' else duration(entry.get('time_ms',0))
+-            self.text(value,450,y+5,30,LIME if rank==1 else WHITE,True,'right',220)
++            self.text(value,450,y+13,30,LIME if rank==1 else WHITE,True,'right',220)
+             self.text(f'{entry.get("lines",0)} lines',86,y+34,22,MUTED)
+-        self.footer('↑↓ Scroll  ←→ Mode',f'{first+1 if records else 0}-{min(first+4,len(records))}/{len(records)}')
++        self.footer('↑↓ Scroll   ←→ Mode',f'{first+1 if records else 0}-{min(first+4,len(records))}/{len(records)}')
+
+     def draw_help(self):
+@@ -948,11 +989,11 @@
+         self.header('HOW TO PLAY',title)
+         for index,(label,description) in enumerate(rows):
+-            y=154+index*92
+-            self.text(label,24,y,28,CYAN,True)
+-            self.paragraph(description,24,y+35,432,24,max_lines=2)
+-        self.footer('D-pad Page   B Back',f'{self.page+1}/{len(HELP_PAGES)}')
++            y=112+index*106
++            self.text(label, 18, y, 29, CYAN, True)
++            self.paragraph(description, 18, y+36, 444, 25, WHITE)
++        self.footer('↑↓ Page   B Back',f'{self.page+1}/{len(HELP_PAGES)}')
+
+     def draw_lobby(self):
+-        self.header('PLAY TOGETHER','Online battle','Same Wi-Fi or a reachable host.')
++        self.header('PLAY TOGETHER','Online battle','Use the same Wi-Fi or a host IP.')
+         self.card((16,152,448,86),border=CYAN if self.edit_address else BORDER)
+         shown = self.host_addresses if self.online and self.network.role=='host' else self.address or 'Enter host address'
+@@ -967,7 +1008,8 @@
+             pygame.draw.line(self.canvas,LIME,(cursor_x,194),(cursor_x+14,194),3)
+         self.text('D-pad edit  /  A Done' if self.edit_address else f'HOST ADDRESS / PORT {DEFAULT_PORT}',28,205,24,CYAN,width=424)
+-        self.buttons(self.menu_options(),250,64,visible=2)
+-        self.paragraph(self.network_message,24,383,432,24,CYAN,max_lines=2)
+-        self.footer('A Select   B Back',f'{self.selection+1}/{len(self.menu_options())}')
++        self.buttons(self.menu_options(), 246, 66, visible=2)
++        self.paragraph(self.network_message, 18, 372, 444, 24, WHITE)
++        self.footer('A Done   B Back' if self.edit_address else 'A Select   B Back',
++                    f'{self.selection+1}/{len(self.menu_options())}')
+
+     def draw(self):
+@@ -997,5 +1039,11 @@
+         if self.shake and self.profile.settings['effects']:
+             offset=(offset[0]+random.randint(-int(self.shake),int(self.shake)),offset[1])
+-        scaled=pygame.transform.scale(self.canvas,target) if target != (SIZE,SIZE) else self.canvas
++        # Nearest-neighbour reduction discarded alternate text strokes and borders.
++        if target == (SIZE, SIZE):
++            scaled = self.canvas
++        elif target[0] < SIZE or self.state != 'playing':
++            scaled = pygame.transform.smoothscale(self.canvas, target)
++        else:
++            scaled = pygame.transform.scale(self.canvas, target)
+         self.screen.blit(scaled,offset)
+         pygame.display.flip()

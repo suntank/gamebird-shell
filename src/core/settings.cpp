@@ -103,6 +103,9 @@ bool LoadRuntimeSettings(const std::string& path,
   }
   ExtractBool(text, "menu_sounds", out.menu_sounds);
   ExtractBool(text, "menu_animations", out.menu_animations);
+  std::smatch delay;
+  if (std::regex_search(text, delay, std::regex(R"("screensaver_minutes"\s*:\s*(0|1|3|5|10)\s*[,}])")))
+    out.screensaver_minutes = std::stoi(delay[1].str());
   if (ExtractBool(text, "enable_bluetooth_gamepads", v)) {
     out.enable_bluetooth_gamepads = v;
   }
@@ -148,6 +151,7 @@ bool SaveRuntimeSettings(const std::string& path,
       << (settings.show_hidden_games ? "true" : "false") << ",\n";
   out << "  \"menu_sounds\": " << (settings.menu_sounds ? "true" : "false") << ",\n";
   out << "  \"menu_animations\": " << (settings.menu_animations ? "true" : "false") << ",\n";
+  out << "  \"screensaver_minutes\": " << settings.screensaver_minutes << ",\n";
   out << "  \"enable_bluetooth_gamepads\": "
       << (settings.enable_bluetooth_gamepads ? "true" : "false") << ",\n";
   out << "  \"preferred_input_device\": \""

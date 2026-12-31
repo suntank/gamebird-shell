@@ -2,14 +2,18 @@
 
 #include <arpa/inet.h>
 #include <ifaddrs.h>
+#include <linux/input-event-codes.h>
 #include <net/if.h>
 #include <string.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
 #include <string_view>
 #include <utility>
 
+#include "ui/screens/access_words.h"
+#include "ui/screens/home.h"
 #include "ui/widgets/chrome.h"
 #include "ui/widgets/list.h"
 
@@ -62,8 +66,28 @@ NetworkAccessController::Password::~Password() {
   explicit_bzero(line.data(), line.size());
 }
 
+bool NetworkAccessController::Password::Generate() {
+  // Four independent groups at just under 20 bits each. Reject the excess
+  // of the 20-bit range instead of biasing any of the short English words.
+  constexpr std::string_view symbols = "-+@#!$%?=&";
+  static_assert(symbols.size() == 10 && kAccessWords.size() == 1024);
+  for (int i = 0; i < 4; ++i) {
+    std::uint32_t value;
+    do {
+      if (getentropy(&value, sizeof(value)) != 0) return false;
+      value &= (1u << 20) - 1;
+    } while (value >= kAccessWords.size() * 1000);
+    for (char ch : kAccessWords[value / 1000]) line[size++] = ch;
+    line[size++] = '0' + value / 100 % 10;
+    line[size++] = '0' + value / 10 % 10;
+    line[size++] = symbols[value % 10];
+    if (i == 1) wrap = size;
+  }
+  return true;
+}
+
 NetworkAccessController::Snapshot NetworkAccessController::Run(
-    Runner runner, int selected, Action action) {
+    Runner runner, int selected, Action action, std::unique_ptr<Password> typed) {
   Snapshot result;
   const auto call = [&](int index, std::string_view verb, std::string_view input = {}) {
     return runner({"/usr/bin/timeout", "-k", "3s", verb == "status" ? "6s" : "60s",
@@ -71,22 +95,37 @@ NetworkAccessController::Snapshot NetworkAccessController::Run(
                    kService[index], std::string(verb)}, input);
   };
   if (action == Action::Enable || action == Action::Replace) {
-    // 80 random bits. Skip I, O, 0 and 1 on the handheld's small display.
-    constexpr std::string_view alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    static_assert(alphabet.size() == 32);
-    auto password = std::make_unique<Password>();
-    auto& line = password->line;
-    if (getentropy(line.data(), line.size() - 1) != 0) {
+    const bool generate = !typed;
+    if (generate) typed = std::make_unique<Password>();
+    if (generate && !typed->Generate()) {
       result.error = "Could not generate a password";
     } else {
-      for (auto& ch : line) ch = alphabet[static_cast<unsigned char>(ch) % alphabet.size()];
-      line.back() = '\n';
-      if (call(selected, "enable", {line.data(), line.size()}).process.exit_code == 0) {
-        result.password = std::move(password);
+      typed->line[typed->size] = '\n';
+      const std::string_view line(typed->line.data(), typed->size + 1);
+      if (call(selected, "enable", line).process.exit_code == 0) {
+        if (selected == 0) {
+          // Test the actual account and share as the shell user. The login
+          // file is an anonymous stdin memfd, never a path, log or argument.
+          // A successful local session does not establish LAN connectivity.
+          constexpr std::string_view prefix = "username = gamebird\npassword = ";
+          struct Login {
+            std::array<char, prefix.size() + 65> bytes{};
+            ~Login() { explicit_bzero(bytes.data(), bytes.size()); }
+          } login;
+          std::copy(prefix.begin(), prefix.end(), login.bytes.begin());
+          std::copy(line.begin(), line.end(), login.bytes.begin() + prefix.size());
+          result.login_checked = runner(
+              {"/usr/bin/timeout", "-k", "2s", "10s", "/usr/bin/smbclient",
+               "//127.0.0.1/GameBird", "-A", "/dev/stdin", "-c", "pwd"},
+              {login.bytes.data(), prefix.size() + line.size()}).process.exit_code == 0;
+          if (!result.login_checked) result.error = "Login check failed. Y to reset";
+        }
+        if (generate) result.password = std::move(typed);
       } else {
         result.error = "Setup failed. Try again";
       }
     }
+    typed.reset();
   } else if (action == Action::Disable && call(selected, "disable").process.exit_code != 0) {
     result.error = "Could not turn off. Check again";
   }
@@ -113,26 +152,30 @@ void NetworkAccessController::Start(Action action) {
   view_ = View::Overview;
   data_ = {};
   try {
-    work_ = std::async(std::launch::async, Run, runner_, selected_, action);
+    work_ = std::async(std::launch::async, Run, runner_, selected_, action, std::move(typed_));
   } catch (const std::system_error&) {
+    typed_.reset();
     data_.error = "Could not start. Try again";
   }
 }
 
 void NetworkAccessController::Open() {
   if (Busy()) return;
+  typed_.reset();
   selected_ = 0;
   Start(Action::Refresh);
 }
 
 void NetworkAccessController::HidePassword() {
+  if (view_ == View::Editor) data_.error.clear();
+  typed_.reset();
   data_.password.reset();
   view_ = View::Overview;
 }
 
 bool NetworkAccessController::Tick() {
   using Clock = std::chrono::steady_clock;
-  if (view_ == View::Password && Clock::now() >= hide_at_) {
+  if ((view_ == View::Password || view_ == View::Editor) && Clock::now() >= hide_at_) {
     HidePassword();
     return true;
   }
@@ -143,26 +186,107 @@ bool NetworkAccessController::Tick() {
     data_.error = "Network check failed. Try again";
   }
   if (data_.password) {
-    hide_at_ = Clock::now() + 90s;
+    hide_at_ = Clock::now() + 5min;
     view_ = View::Password;
   }
   return true;
 }
 
 MenuPosition NetworkAccessController::Position() const {
-  // Dismissing a password should replace its frame immediately. A page
-  // transition would retain a snapshot of the login in MenuMotion.
   return {view_ == View::Confirm ? 1 : 0, selected_};
+}
+
+void NetworkAccessController::Type(char ch) {
+  data_.error.clear();
+  hide_at_ = std::chrono::steady_clock::now() + 5min;
+  if (typed_->size >= 64) data_.error = "Maximum 64 characters";
+  else if (ch == ' ' && !typed_->size) data_.error = "No leading space";
+  else typed_->line[typed_->size++] = ch;
+}
+
+void NetworkAccessController::Edit(Button button) {
+  hide_at_ = std::chrono::steady_clock::now() + 5min;
+  data_.error.clear();
+  switch (button) {
+    case Button::Left:  key_ = key_ / 6 * 6 + (key_ + 5) % 6; break;
+    case Button::Right: key_ = key_ / 6 * 6 + (key_ + 1) % 6; break;
+    case Button::Up: key_ = (key_ + 30) % 36; break;
+    case Button::Down: key_ = (key_ + 6) % 36; break;
+    case Button::L: page_ = (page_ + 2) % 3; break;
+    case Button::R:
+    case Button::Select: page_ = (page_ + 1) % 3; break;
+    case Button::Start: revealed_ = !revealed_; break;
+    case Button::A: Type(kWifiKeyboardPages[page_][key_]); break;
+    case Button::B: HidePassword(); break;
+    case Button::Y:
+      if (typed_->size) typed_->line[--typed_->size] = 0;
+      break;
+    case Button::X:
+      if (typed_->size < 10) data_.error = "Use at least 10 characters";
+      else if (typed_->Text().back() == ' ') data_.error = "Remove trailing space";
+      else Start(action_);
+      break;
+    default: break;
+  }
+}
+
+bool NetworkAccessController::HandleKeyboard(const platform::InputEvent& event) {
+  if (view_ != View::Editor || !event.is_keyboard || event.raw_type != EV_KEY) return false;
+  const auto code = event.raw_code;
+  if (code == KEY_LEFTSHIFT) left_shift_ = event.raw_value != 0;
+  if (code == KEY_RIGHTSHIFT) right_shift_ = event.raw_value != 0;
+  if (event.raw_value != 1) return true;  // Consume releases and auto-repeat.
+  const bool shift = left_shift_ || right_shift_;
+  if (code == KEY_CAPSLOCK) caps_lock_ = !caps_lock_;
+  else if (code == KEY_ENTER || code == KEY_KPENTER) Edit(Button::X);
+  else if (code == KEY_BACKSPACE) Edit(Button::Y);
+  else if (code == KEY_ESC) Edit(Button::B);
+  else if (code == KEY_TAB) Edit(Button::Start);
+  else if (code == KEY_SPACE) Type(' ');
+  else {
+    // evdev supplies physical key positions. The editor labels its US layout
+    // and the on-screen keyboard is always available, including in TV mode.
+    struct Row { unsigned first; std::string_view normal, shifted; };
+    static constexpr Row rows[] = {
+        {KEY_1, "1234567890-=", "!@#$%^&*()_+"},
+        {KEY_Q, "qwertyuiop[]", "QWERTYUIOP{}"},
+        {KEY_A, "asdfghjkl;'\x60", "ASDFGHJKL:\"~"},
+        {KEY_BACKSLASH, "\\", "|"},
+        {KEY_Z, "zxcvbnm,./", "ZXCVBNM<>?"},
+    };
+    for (const auto& row : rows) {
+      const unsigned index = code - row.first;
+      if (index >= row.normal.size()) continue;
+      const char c = row.normal[index];
+      const bool upper = shift != (caps_lock_ && c >= 'a' && c <= 'z');
+      Type(upper ? row.shifted[index] : c);
+      break;
+    }
+  }
+  return true;
 }
 
 bool NetworkAccessController::HandleButton(Button button) {
   if (Busy()) return button == Button::B && action_ == Action::Refresh;
   if (view_ == View::Password) {
     if (button == Button::B || button == Button::A) HidePassword();
+    if (button == Button::X) hide_at_ = std::chrono::steady_clock::now() + 5min;
+    return false;
+  }
+  if (view_ == View::Editor) {
+    Edit(button);
     return false;
   }
   if (view_ == View::Confirm) {
     if (button == Button::B) view_ = View::Overview;
+    if (button == Button::Y && action_ != Action::Disable) {
+      view_ = View::Editor;
+      typed_ = std::make_unique<Password>();
+      key_ = page_ = 0;
+      caps_lock_ = left_shift_ = right_shift_ = revealed_ = false;
+      hide_at_ = std::chrono::steady_clock::now() + 5min;
+      data_.error.clear();
+    }
     if (button == Button::X) Start(action_);
     return false;
   }
@@ -183,6 +307,42 @@ bool NetworkAccessController::HandleButton(Button button) {
   return false;
 }
 
+void NetworkAccessController::DrawEditor(render::Surface240& surface, const render::Theme& theme) const {
+  using namespace widgets;
+  DrawMenuFrame(surface, theme, selected_ ? "SSH PASSWORD" : "SAMBA PASSWORD");
+  if (!data_.error.empty()) {
+    DrawText(surface, 16, 35, data_.error, theme.gold);
+  } else {
+    DrawText(surface, 16, 35, caps_lock_ ? "US keyboard - Caps Lock" :
+             "10-64 chars / US keyboard", theme.text_dim);
+    const auto count = std::to_string(typed_->size) + "/64";
+    DrawText(surface, 224 - MeasureTextWidth(count), 35, count, theme.accent);
+  }
+  surface.FillRect(16, 48, 208, 27, theme.bg);
+  surface.StrokeRect(16, 48, 208, 27, theme.panel_border);
+  constexpr std::string_view mask = "********************************";
+  for (int row = 0; row < 2 && typed_->size > row * mask.size(); ++row) {
+    const auto text = typed_->Text().substr(row * mask.size(), mask.size());
+    DrawText(surface, 24, 53 + 11 * row, revealed_ ? text : mask.substr(0, text.size()),
+             theme.text, 1, true);
+  }
+  DrawText(surface, 16, 82, page_ == 0 ? "abc" : page_ == 1 ? "ABC" : "#?!", theme.gold, 1, true);
+  DrawText(surface, 48, 82, revealed_ ? "Select:Page  Start:Hide" :
+           "Select:Page  Start:Show", theme.text);
+  const auto keys = kWifiKeyboardPages[page_];
+  for (int i = 0; i < static_cast<int>(keys.size()); ++i) {
+    const int x = 19 + (i % 6) * 34;
+    const int y = 96 + (i / 6) * 18;
+    const bool active = i == key_;
+    surface.FillRect(x, y, 32, 16, active ? theme.gold : theme.bg);
+    surface.StrokeRect(x, y, 32, 16, active ? theme.gold : theme.panel_border);
+    const auto label = keys[i] == ' ' ? std::string_view("Space") : keys.substr(i, 1);
+    DrawText(surface, x + (32 - MeasureTextWidth(label)) / 2, y + 4, label,
+             active ? theme.bg : theme.text, 1, true);
+  }
+  DrawMenuFooter(surface, theme, "A:TYPE Y:DEL X:SAVE B:CANCEL");
+}
+
 void NetworkAccessController::Draw(render::Surface240& surface, const render::Theme& theme) const {
   using namespace widgets;
   const bool ssh = selected_ == 1;
@@ -201,6 +361,7 @@ void NetworkAccessController::Draw(render::Surface240& surface, const render::Th
     DrawMenuFooter(surface, theme, checking ? "B:TOOLS" : "PLEASE WAIT");
     return;
   }
+  if (view_ == View::Editor) return DrawEditor(surface, theme);
   if (view_ == View::Confirm) {
     const bool disabling = action_ == Action::Disable;
     const bool replacing = action_ == Action::Replace;
@@ -215,34 +376,38 @@ void NetworkAccessController::Draw(render::Surface240& surface, const render::Th
     } else {
       DrawContentText(surface, 24, 83, ssh ? "Grants full admin access." :
                       "Allows writing to ROM folders.", theme.text);
-      DrawContentText(surface, 24, 105, replacing ? "The old password" :
-                      "A new password", theme.text);
-      DrawContentText(surface, 24, 120, replacing ? "will stop working." :
-                      "will appear once.", theme.text);
-      DrawContentText(surface, 24, 141, replacing ? "Disconnects current users." :
-                      "Stays on after restart.", theme.text_dim);
+      DrawContentText(surface, 24, 102, replacing ? "Replaces the old password." :
+                      "Stays on after restart.", theme.text);
+      DrawContentText(surface, 24, 121, replacing ? "Disconnects current users." :
+                      "Use only on trusted networks.", theme.text_dim);
+      DrawContentText(surface, 24, 141, "X generates a new password.", theme.accent);
     }
     DrawContentText(surface, 16, 181, disabling ? "You can turn it on again later." :
-                    "Use only on trusted networks.", theme.text_dim);
+                    "Y lets you type your own.", theme.text);
     DrawMenuFooter(surface, theme, disabling ? "X:TURN-OFF B:CANCEL" :
-                   replacing ? "X:REPLACE B:CANCEL" : "X:TURN-ON B:CANCEL");
+                   "X:GENERATE Y:TYPE B:CANCEL");
     return;
   }
   if (view_ == View::Password) {
     DrawMenuFrame(surface, theme, ssh ? "SSH LOGIN" : "SAMBA LOGIN");
-    DrawText(surface, 16, 43, "USER", theme.text_dim);
-    DrawText(surface, 62, 39, "gamebird", theme.text, 2, true);
-    DrawText(surface, 16, 69, "New password", theme.text_dim);
-    panel(82, 32);
-    DrawText(surface, 24, 91, {data_.password->line.data(), 16}, theme.gold, 2);
-    DrawText(surface, 16, 124, "Save it now. Hides after 90s.", theme.text_dim);
-    if (status == Status::On) {
-      DrawAddress(surface, theme, ssh, data_.ip, 155);
+    DrawText(surface, 16, 42, "USER", theme.text_dim);
+    DrawText(surface, 55, 38, "gamebird", theme.text, 2, true);
+    if (!ssh && data_.login_checked)
+      DrawText(surface, 161, 42, "Local OK", theme.success);
+    DrawText(surface, 16, 61, "Type both lines without spaces", theme.text);
+    panel(75, 45);
+    const auto& password = *data_.password;
+    DrawText(surface, 24, 81, password.Text().substr(0, password.wrap), theme.gold, 2, true);
+    DrawText(surface, 24, 100, password.Text().substr(password.wrap), theme.gold, 2, true);
+    DrawText(surface, 16, 129, "Save now. Hides in 5 minutes.", theme.text_dim);
+    if (status == Status::On && (ssh || data_.login_checked)) {
+      DrawAddress(surface, theme, ssh, data_.ip, 159);
     } else {
-      DrawContentText(surface, 16, 155, "Could not verify access.", theme.gold);
-      DrawContentText(surface, 16, 171, "Check again before connecting.", theme.text);
+      DrawContentText(surface, 16, 155, ssh ? "Could not verify access." :
+                      "Local login check failed.", theme.gold);
+      DrawContentText(surface, 16, 171, "B to hide, Y to reset.", theme.text);
     }
-    DrawMenuFooter(surface, theme, "B:HIDE");
+    DrawMenuFooter(surface, theme, "X:MORE-TIME B:HIDE");
     return;
   }
 
@@ -275,7 +440,9 @@ void NetworkAccessController::Draw(render::Surface240& surface, const render::Th
     DrawText(surface, 24, 162, "Check for system updates.", theme.text_dim);
   }
   if (!data_.error.empty()) DrawContentText(surface, 16, 194, data_.error, theme.gold);
-  else if (status == Status::On) DrawText(surface, 16, 194, "Y replaces this password", theme.text_dim);
+  else if (status == Status::On)
+    DrawText(surface, 16, 194, !ssh && data_.login_checked ? "Local login OK. Y to replace" :
+             "Forgot password? Y to replace", theme.text_dim);
   else if (status == Status::Off) DrawText(surface, 16, 194, "Use only on trusted networks", theme.text_dim);
   DrawMenuFooter(surface, theme, status == Status::On || status == Status::Failed ?
                  "A:OFF Y:NEW-PASS X:CHECK B:BACK" :
