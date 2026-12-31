@@ -1,0 +1,86 @@
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -1228,12 +1228,7 @@
+ std::vector<std::pair<GameAction, std::string>> GameActions(const LibraryState& lib) {
+   std::vector<std::pair<GameAction, std::string>> rows;
+-  if (lib.can_resume) rows.emplace_back(GameAction::Resume, "Resume");
+-  rows.emplace_back(GameAction::Fresh, lib.can_resume ? "Start fresh" : "Play");
+-  if (lib.can_resume_backup) rows.emplace_back(GameAction::Backup, "Resume previous save");
+-  rows.emplace_back(GameAction::Details, "Game details");
+-  rows.emplace_back(GameAction::Favorite, lib.menu_game.is_favorite ? "Remove favorite" : "Add to favorites");
+-  rows.emplace_back(GameAction::Hide, lib.menu_game.is_hidden ? "Unhide game" : "Hide game");
+-  rows.emplace_back(GameAction::Options, "Launch options");
+-  rows.emplace_back(GameAction::Home, "Main menu");
++  (void)lib;
++  rows.emplace_back(GameAction::Fresh, "Play test");
++  rows.emplace_back(GameAction::Home, "Leave test");
+   return rows;
+ }
+@@ -1718,5 +1713,5 @@
+   // It is the saved GamePi13 mapping in handheld mode and a clean external-pad
+   // config in TV mode, so a disconnected HAT can never pin player one.
+-  return "/run/gamebird-retroarch-input.cfg";
++  return std::getenv("GB_TRIAL_INPUT");
+ }
+
+@@ -1766,5 +1761,5 @@
+          << "overlay1_full_screen = true\n"
+          << "overlay1_descs = 0\n";
+-  return WriteRuntimeTextFile("/tmp/gamebird-battery-overlay.cfg", config.str(),
++  return WriteRuntimeTextFile(std::getenv("GB_TRIAL_OVERLAY"), config.str(),
+                               error);
+ }
+@@ -5722,6 +5717,6 @@
+       ? gb::ui::HomeItem::Continue : gb::ui::HomeItem::Nest);
+   state.menu_return_screen = lib.browse.screen == "games" ? gb::ui::Screen::GameList : gb::ui::Screen::Systems;
+-  if (args.presenter == "fbdev" && lib.setup.Open(std::filesystem::path(args.db_path).parent_path()))
+-    state.screen = gb::ui::Screen::Setup;
++  OpenSystemSelector(state, lib);
++  lib.ignore_input_until_ms = gb::core::NowMs() + 350;
+   if (lib.tv_mode) {
+     lib.tv_mode_notice_until_ms = gb::core::NowMs() + 3000;
+@@ -5738,6 +5733,5 @@
+   constexpr std::uint64_t kBirdIdleMs = 8000;
+   auto next_bird_ms = gb::core::NowMs() + kBirdIdleMs;
+-  const auto volume_file = lib.tv_mode ? std::filesystem::path{}
+-      : std::filesystem::path(args.db_path).parent_path() / "volume";
++  const std::filesystem::path volume_file{};  // Inherit the running shell mixer.
+   // Restore before menu sounds. ALSA may still be coming up during early boot.
+   int volume_attempts = volume_file.empty() ? 0 : 5;
+@@ -5770,5 +5764,12 @@
+     const bool favorite = lib.menu_game.is_favorite;
+     const bool pending = std::exchange(state.needs_redraw, false);
++    if (!state.running || (screen == Screen::Systems && button == Button::Start)) return;
+     HandleButton(button, state, lib, db, args);
++    if (state.screen != Screen::Systems && state.screen != Screen::GameList &&
++        state.screen != Screen::GameMenu) {
++      state.screen = Screen::Systems;
++      state.running = false;
++      return;
++    }
+     if (!state.needs_redraw) {
+       state.needs_redraw = pending;
+@@ -5971,4 +5972,10 @@
+         lib.last_input_ms = gb::core::NowMs();
+
++        // A single local probe of the next built-in shoulder button, never keyboard input.
++        if (ev.device_name == "GameBird Controls" && ev.raw_type == 1 && ev.raw_value == 1 &&
++            ev.raw_code >= 310 && ev.raw_code <= 313) {
++          std::ofstream(std::filesystem::path(args.db_path).parent_path() / "shoulder.txt")
++              << ev.raw_code << " " << ev.retroarch_binding << '\n';
++        }
+         if (HandleCaptureInputEvent(ev, state, lib, args)) {
+           continue;
+@@ -6018,5 +6025,5 @@
+           continue;
+         }
+-        if (lib.battery_start_held && ev.raw_value > 0 &&
++        if (!volume_file.empty() && lib.battery_start_held && ev.raw_value > 0 &&
+             (shell_button == gb::platform::Button::Up ||
+              shell_button == gb::platform::Button::Down)) {
+@@ -6456,4 +6463,5 @@
+                     " scale=" + std::to_string(args.scale));
+
++  if (!std::getenv("GB_TRIAL_INPUT") || !std::getenv("GB_TRIAL_OVERLAY")) return 2;
+   gb::db::Database db;
+   LibraryState lib;

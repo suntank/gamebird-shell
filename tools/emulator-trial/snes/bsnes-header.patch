@@ -1,0 +1,16 @@
+--- a/target-libretro/libretro.cpp
++++ b/target-libretro/libretro.cpp
+@@ -1109,5 +1109,5 @@
+   const uint8_t *data = (const uint8_t*)info->data;
+   size_t size = info->size;
+-  if ((size & 0x7ffff) == 512) {
++  if ((size & 0x7fff) == 512) {
+     size -= 512;
+     data += 512;
+@@ -1156,5 +1156,5 @@
+   const uint8_t *data = (const uint8_t*)info[0].data;
+   size_t size = info[0].size;
+-  if ((size & 0x7ffff) == 512) {
++  if ((size & 0x7fff) == 512) {
+     size -= 512;
+     data += 512;

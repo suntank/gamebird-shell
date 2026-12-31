@@ -1,0 +1,102 @@
+#!/usr/bin/python3
+"""Dispatch after gblaunch resolves the game, overrides, input and fresh state."""
+from collections import Counter
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+from launch import HERE, FRONTEND, SUPA, sha
+
+
+def snes_shape(path):
+    ext = path.suffix.lower()
+    if ext == ".7z":
+        return {"archive": "7z-frontend"}
+    if ext == ".zip":
+        try:
+            with zipfile.ZipFile(path) as z:
+                entries = [x for x in z.infolist() if not x.is_dir() and
+                           Path(x.filename).suffix.lower() in (".sfc", ".smc")]
+                if len(entries) != 1:
+                    return {"zip_candidates": len(entries)}
+                size = entries[0].file_size
+                if entries[0].compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                    return {"archive": "unsupported-compression", "method": entries[0].compress_type}
+                if entries[0].flag_bits & 1:
+                    return {"archive": "encrypted"}
+                if size > 16 * 1024 * 1024 + 512:
+                    return {"archive": "large"}
+                # Stream one member to EOF for a CRC check. Never extract its name.
+                with z.open(entries[0]) as member:
+                    while member.read(65536):
+                        pass
+        except (OSError, RuntimeError, EOFError, ValueError, zipfile.BadZipFile):
+            return {"archive": "unreadable-or-unsupported"}
+    else:
+        size = path.stat().st_size
+    return {"bytes": size, "possible_copier_header": size % 32768 == 512,
+            "rc6_header_mismatch": size % 32768 == 512 and size % 524288 != 512}
+
+
+def run_game(argv, result, record):
+    core = Path(argv[argv.index("-L") + 1])
+    path = Path(argv[argv.index("-L") + 2])
+    record.update(core=core.name, file_type=path.suffix.lower()[:6],
+                  selected_sha256=sha(core), tv=Path("/run/gamebird-tv-mode").exists())
+    input_file = Path(os.environ["GB_TRIAL_INPUT"]).read_text().splitlines()
+    for key in ("l_x_minus", "l_x_plus", "l_y_minus", "l_y_plus", "r", "l2"):
+        control = f"input_player1_{key}_btn"
+        for line in input_file:
+            if line.startswith(control + " = "):
+                val = line.split("=", 1)[1].strip(' "')
+                if val.isdecimal() and len(val) <= 3:
+                    record[key] = int(val)
+    if "--device" in argv and argv[argv.index("--device") + 1] in ("1:517", "1:1"):
+        record["device"] = int(argv[argv.index("--device") + 1][2:])
+    env = os.environ.copy()
+    snes = core.name in (SUPA, "bsnes_mercury_performance_libretro.so")
+    if snes:
+        record.update(snes_shape(path))
+        if record["mode"] != "A" and (record.get("archive") in
+                ("unsupported-compression", "encrypted", "unreadable-or-unsupported")
+                or record.get("zip_candidates") == 0):
+            record["exit_code"] = 1
+            return 1
+    if snes or core.name == "pcsx_rearmed_libretro.so":
+        env.update(LD_PRELOAD=str(HERE / "measure.so"), GB_MEASURE_LOG=str(result / "trace.jsonl"))
+    # Preserve N64 Fast Mode's own environment. No diagnostic hook in its process.
+    flags = Counter()
+    cfg = Path(env["HOME"]) / ".config/retroarch/retroarch.cfg"
+    command = [FRONTEND, "--verbose", "--config", cfg, *argv]
+    with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
+        for line in child.stdout:
+            line = line.lower()
+            for marker in (b"[error]", b"failed to load content", b"failed to open",
+                           b"no bios", b"bios file, crc32", b"hle bios initialized", b"dynarec",
+                           b"underrun", b"unsupported", b"firmware", b"invalid header"):
+                if marker in line:
+                    flags[marker.decode()] += 1
+    record.update(markers=flags, exit_code=child.returncode)
+    return child.returncode if child.returncode >= 0 else 128 - child.returncode
+
+
+def main():
+    run = Path(os.environ["GB_TRIAL_RUN"])
+    number = 1 + len(list(run.glob("play-*")))
+    result = Path(tempfile.mkdtemp(prefix=f"play-{number:03}-", dir=run))
+    record = {"mode": os.environ["GB_TRIAL_MODE"]}
+    try:
+        return run_game(sys.argv[1:], result, record)
+    except Exception as error:
+        record["wrapper_error"] = type(error).__name__
+        return 1
+    finally:
+        (result / "launch.json").write_text(json.dumps(record, sort_keys=True) + "\n")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
