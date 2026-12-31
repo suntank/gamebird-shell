@@ -1785,7 +1785,7 @@ std::vector<std::pair<std::string, std::string>> RetroArchBindings(
     const InputProfile* profile, std::string_view device_name, std::string_view system_id) {
   std::array<std::string, kButtonCount> mapped{};
   if (profile) mapped = profile->retroarch_bindings;
-  if (system_id == "n64" && device_name == "GameBird Controls") {
+  if ((system_id == "n64" || system_id == "psx") && device_name == "GameBird Controls") {
     // The GamePi13 has only digital directions. Mirror them onto the stick
     // for this launch, falling back to the linuxraw autoconfig button IDs.
     using gb::platform::Button;
@@ -1798,6 +1798,15 @@ std::vector<std::pair<std::string, std::string>> RetroArchBindings(
     mirror(Button::Down, Button::LeftStickDown, "btn:9");
     mirror(Button::Left, Button::LeftStickLeft, "btn:10");
     mirror(Button::Right, Button::LeftStickRight, "btn:11");
+    if (system_id == "n64") {
+      // Mupen maps RetroPad L2 to Z. A saved Z assignment takes priority.
+      // "nul" falls back to AutoConfig's R on RetroArch 1.20, firing both
+      // triggers. Button 12 is outside the built-in pad's 0..11 range.
+      auto& z = mapped[ButtonIndex(Button::L2)];
+      auto& r = mapped[ButtonIndex(Button::R)];
+      if (z.empty()) z = r.empty() ? "btn:5" : r;
+      if (z == (r.empty() ? "btn:5" : r)) r = "btn:12";
+    }
   }
   std::vector<std::pair<std::string, std::string>> bindings;
   for (std::size_t i = 0; i < kButtonCount; ++i) {
@@ -1810,10 +1819,19 @@ std::vector<std::pair<std::string, std::string>> RetroArchBindings(
 
 enum class RetroArchInputUse { Menu, SaveProfile, Game };
 
-bool WriteActiveRetroArchInputConfig(const Args& args,
-                                     const LibraryState& lib,
-                                     std::string& error,
-                                     RetroArchInputUse use = RetroArchInputUse::Menu) {
+enum class PsxPad { Default, Digital, DualShock };
+
+struct ActiveRetroArchInput {
+  std::string device_name;
+  std::vector<int> indices;
+  std::vector<std::pair<std::string, std::string>> bindings;
+  PsxPad psx_pad = PsxPad::Default;
+};
+
+ActiveRetroArchInput SelectRetroArchInput(const LibraryState& lib, RetroArchInputUse use) {
+  ActiveRetroArchInput input;
+  const std::string_view system = use == RetroArchInputUse::Game
+      ? std::string_view(lib.menu_game.system_id) : std::string_view{};
   std::vector<const gb::platform::EvdevDeviceInfo*> active_devices;
   for (const auto& device : lib.input_devices) {
     if (!device.is_gamepad || device.joypad_index < 0 ||
@@ -1822,6 +1840,16 @@ bool WriteActiveRetroArchInputConfig(const Args& args,
       continue;
     }
     active_devices.push_back(&device);
+  }
+  // gpio-keys can appear before joydev publishes js0. Only use the
+  // handheld's default slot if no other pad could be assigned to it.
+  if (active_devices.empty() && !lib.tv_mode && (system == "n64" || system == "psx") &&
+      std::count_if(lib.input_devices.begin(), lib.input_devices.end(),
+                    [](const auto& d) { return d.is_gamepad; }) == 1) {
+    for (const auto& device : lib.input_devices) {
+      if (device.is_gamepad && device.name == "GameBird Controls")
+        active_devices.push_back(&device);
+    }
   }
   std::sort(active_devices.begin(), active_devices.end(), [](const auto* a,
                                                               const auto* b) {
@@ -1857,27 +1885,38 @@ bool WriteActiveRetroArchInputConfig(const Args& args,
     });
   }
 
-  std::vector<int> active_indices;
-  active_indices.reserve(active_devices.size());
+  input.indices.reserve(active_devices.size());
   for (const auto* device : active_devices) {
-    active_indices.push_back(device->joypad_index);
+    input.indices.push_back(std::max(0, device->joypad_index));
   }
 
-  std::string device_name;
   int profile_idx = -1;
   if (!active_devices.empty()) {
     const auto& primary = *active_devices.front();
-    device_name = primary.name;
+    input.device_name = primary.name;
     profile_idx = FindBestProfileIndex(lib.input_profiles, primary.name,
                                        primary.bus_type, primary.vendor,
                                        primary.product);
   }
   const auto* profile = profile_idx >= 0 ? &lib.input_profiles[profile_idx] : nullptr;
-  const auto bindings = RetroArchBindings(profile, device_name,
-      use == RetroArchInputUse::Game ? lib.menu_game.system_id : std::string_view{});
+  if (system == "psx" && input.device_name == "GameBird Controls") {
+    const char* digital = std::getenv("GAMEBIRD_PSX_DIGITAL");
+    input.psx_pad = digital && std::string_view(digital) == "1" ? PsxPad::Digital : PsxPad::DualShock;
+  }
+  input.bindings = RetroArchBindings(profile, input.device_name,
+      input.psx_pad == PsxPad::Digital ? std::string_view{} : system);
+  return input;
+}
 
+bool WriteActiveRetroArchInputConfig(const Args& args,
+                                     const LibraryState& lib,
+                                     std::string& error,
+                                     RetroArchInputUse use = RetroArchInputUse::Menu,
+                                     PsxPad* psx_pad = nullptr) {
+  const auto input = SelectRetroArchInput(lib, use);
+  if (psx_pad) *psx_pad = input.psx_pad;
   const std::string generated = gb::core::BuildRetroArchInputConfig(
-      device_name, bindings, active_indices);
+      input.device_name, input.bindings, input.indices);
   const std::string saved_path = RetroArchInputConfigPath(args);
   if (lib.tv_mode) {
     const auto config_parent = std::filesystem::path(args.settings_path).parent_path();
@@ -1894,8 +1933,8 @@ bool WriteActiveRetroArchInputConfig(const Args& args,
   }
 
   if (use == RetroArchInputUse::SaveProfile) {
-    if (!gb::core::WriteRetroArchInputConfig(saved_path, device_name, bindings,
-                                              active_indices, error)) {
+    if (!gb::core::WriteRetroArchInputConfig(saved_path, input.device_name, input.bindings,
+                                              input.indices, error)) {
       return false;
     }
   }
@@ -5468,7 +5507,8 @@ void DrawScreen(gb::render::Surface240& surface,
   DrawUpdateNotice(surface, theme, lib, state.screen);
 }
 
-int LaunchGameViaHelper(const Args& args, const int game_id, gb::core::PlayMode mode, std::string& status) {
+int LaunchGameViaHelper(const Args& args, const int game_id, gb::core::PlayMode mode,
+                        std::string& status, PsxPad psx_pad = PsxPad::Default) {
   std::vector<std::string> launch_argv = {
       args.gblaunch,
       "--db",
@@ -5477,6 +5517,8 @@ int LaunchGameViaHelper(const Args& args, const int game_id, gb::core::PlayMode 
       std::to_string(game_id),
   };
 
+  if (psx_pad == PsxPad::DualShock) launch_argv.push_back("--psx-dualshock");
+  if (psx_pad == PsxPad::Digital) launch_argv.push_back("--psx-digital");
   launch_argv.push_back(mode == gb::core::PlayMode::Resume ? "--resume" :
                         mode == gb::core::PlayMode::Backup ? "--resume-backup" : "--fresh");
   const auto receipt_path = gb::core::PlayResultPath(args.db_path, game_id);
@@ -6328,7 +6370,8 @@ int RunSdl(const Args& args, gb::db::Database& db, LibraryState& lib) {
       [&](const gb::render::Surface240& surface) { presenter.Present(surface); },
       [&](const int game_id, std::string& status) {
         std::string error;
-        if (!WriteActiveRetroArchInputConfig(args, lib, error, RetroArchInputUse::Game)) {
+        PsxPad psx_pad;
+        if (!WriteActiveRetroArchInputConfig(args, lib, error, RetroArchInputUse::Game, &psx_pad)) {
           status = "INPUT CONFIG FAILED";
           gb::core::Log(gb::core::LogLevel::Error, error);
           return 1;
@@ -6337,7 +6380,7 @@ int RunSdl(const Args& args, gb::db::Database& db, LibraryState& lib) {
           gb::core::Log(gb::core::LogLevel::Warn,
                         "battery overlay config failed: " + error);
         }
-        return LaunchGameViaHelper(args, game_id, lib.pending_play_mode, status);
+        return LaunchGameViaHelper(args, game_id, lib.pending_play_mode, status, psx_pad);
       },
       [&](std::string& status) {
         std::string error;
@@ -6401,7 +6444,8 @@ int RunFbdev(const Args& args, gb::db::Database& db, LibraryState& lib) {
       [&](const gb::render::Surface240& surface) { presenter.Present(surface); },
       [&](const int game_id, std::string& status) {
         std::string error;
-        if (!WriteActiveRetroArchInputConfig(args, lib, error, RetroArchInputUse::Game)) {
+        PsxPad psx_pad;
+        if (!WriteActiveRetroArchInputConfig(args, lib, error, RetroArchInputUse::Game, &psx_pad)) {
           status = "INPUT CONFIG FAILED";
           gb::core::Log(gb::core::LogLevel::Error, error);
           return 1;
@@ -6411,7 +6455,7 @@ int RunFbdev(const Args& args, gb::db::Database& db, LibraryState& lib) {
                         "battery overlay config failed: " + error);
         }
         input.ReleaseDeviceGrabs();
-        const int rc = LaunchGameViaHelper(args, game_id, lib.pending_play_mode, status);
+        const int rc = LaunchGameViaHelper(args, game_id, lib.pending_play_mode, status, psx_pad);
         presenter.Invalidate();
         input.AcquireDeviceGrabs();
         return rc;

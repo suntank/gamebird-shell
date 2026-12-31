@@ -22,6 +22,7 @@ struct Args {
   bool show_effective = false;
   bool validate_all = false;
   bool n64_fast = false;
+  std::string psx_device;
   gb::core::PlayMode play_mode = gb::core::PlayMode::Fresh;
 };
 
@@ -42,6 +43,8 @@ Args ParseArgs(const int argc, char** argv) {
     if (arg == "--resume") { out.play_mode = gb::core::PlayMode::Resume; continue; }
     if (arg == "--resume-backup") { out.play_mode = gb::core::PlayMode::Backup; continue; }
     if (arg == "--fresh") { out.play_mode = gb::core::PlayMode::Fresh; continue; }
+    if (arg == "--psx-dualshock") { out.psx_device = "1:517"; continue; }
+    if (arg == "--psx-digital") { out.psx_device = "1:1"; continue; }
     if (arg == "--n64-fast") { out.n64_fast = true; continue; }
     if (arg == "--dry-run") {
       out.dry_run = true;
@@ -257,7 +260,7 @@ int main(int argc, char** argv) {
   if (args.game_id <= 0 && !args.validate_all) {
     gb::core::Log(gb::core::LogLevel::Error,
                   "usage: gblaunch --db <path> (--game-id <id> [--dry-run] "
-                  "[--show-effective] [--n64-fast] [--fresh|--resume|--resume-backup] | --validate-all)");
+                  "[--show-effective] [--n64-fast] [--psx-dualshock|--psx-digital] [--fresh|--resume|--resume-backup] | --validate-all)");
     return 2;
   }
 
@@ -300,6 +303,13 @@ int main(int argc, char** argv) {
 
   std::string override_append_cfg_path;
   if (effective.info.launch_type == "retroarch") {
+    // PCSX-ReARMed's DualShock is RETRO_DEVICE_SUBCLASS(ANALOG, 1).
+    // RetroArch 1.20 ignores input_libretro_device_p1 in --appendconfig.
+    // Put our default before any explicit later user override.
+    if (!args.psx_device.empty() && effective.info.system_id == "psx" &&
+        BaseName(effective.effective_core) == "pcsx_rearmed_libretro.so") {
+      cmd_argv.insert(cmd_argv.begin() + 1, {"--device", args.psx_device});
+    }
     std::string append_error;
     if (!BuildOverrideAppendConfig(effective.merged_override, effective.info.game_id,
                                    override_append_cfg_path, append_error) &&

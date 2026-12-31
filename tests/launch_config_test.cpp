@@ -115,6 +115,25 @@ int main() {
   Expect(!HasSeverity(issues, gb::core::LaunchIssueSeverity::Error),
          "valid definition passes validation");
 
+  auto labeled = games.at(0);
+  labeled.rom_path = (temp.path / "Demo {Rev A} {game_id}.sfc").string();
+  WriteFile(labeled.rom_path, "test");
+  labeled.launch_template += " --label={title}";
+  labeled.title = "Demo {rom_path}";
+  Expect(gb::core::ResolveEffectiveLaunch(db, labeled, resolved, error) &&
+             resolved.argv.at(resolved.argv.size() - 2) == labeled.rom_path &&
+             resolved.argv.back() == "--label=" + labeled.title &&
+             !HasSeverity(gb::core::ValidateEffectiveLaunch(resolved),
+                          gb::core::LaunchIssueSeverity::Error),
+         "braces in ROM paths and titles remain literal and launchable");
+  for (const auto* invalid : {"{typo}", "{title", "bad}"}) {
+    labeled.launch_template = launch_template + " " + invalid;
+    Expect(!gb::core::ResolveEffectiveLaunch(db, labeled, resolved, error) ||
+               HasSeverity(gb::core::ValidateEffectiveLaunch(resolved),
+                           gb::core::LaunchIssueSeverity::Error),
+           "invalid variable in the template itself is still blocked");
+  }
+
   Expect(db.UpsertLaunchOverride(gb::db::LaunchOverride{
              .scope_type = "system",
              .scope_id = "snes",

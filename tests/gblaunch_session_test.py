@@ -87,5 +87,39 @@ sys.exit(1 if mode == 'error' else 0)
     core.write_text("different core version")
     run("--resume", expected_code=1)
     assert current.read_text() == "third save"
+
+    # Verify the actual CLI passed to the emulator, including per-core scope.
+    fake.write_text('''#!/usr/bin/env python3
+import os, sys
+args = sys.argv[1:]
+expected = os.environ["EXPECTED_DEVICE"]
+if expected:
+    assert args[:2] == ["--device", expected], args
+    assert args.count("--device") == 1, args
+else:
+    assert "--device" not in args, args
+assert args.count("--appendconfig") == 1, args
+assert any(p.endswith(".cue") for p in args), args
+''')
+    psx = root / "Pad fixture.cue"
+    psx.write_text("synthetic")
+    pad_core = root / "pcsx_rearmed_libretro.so"
+    pad_core.write_text("synthetic")
+    def pad_run(system, selected, flag, expected):
+        command = f'"{fake}" --appendconfig "{base}|{inputs}" -L "{selected}" "{{rom_path}}"'
+        db.execute("INSERT OR REPLACE INTO systems VALUES (?,?,?,?,?)",
+                   (system, system, ".cue", "retroarch", command))
+        db.execute("UPDATE games SET system_id=?,path=?,filename=? WHERE id=?",
+                   (system, str(psx), psx.name, game))
+        db.commit()
+        result = subprocess.run([helper, "--db", db_path, "--game-id", str(game), *flag],
+                                env=dict(os.environ, EXPECTED_DEVICE=expected), capture_output=True,
+                                text=True, timeout=20)
+        assert result.returncode == 0, result.stdout + result.stderr
+    pad_run("psx", pad_core, ["--psx-dualshock"], "1:517")
+    pad_run("psx", pad_core, ["--psx-digital"], "1:1")
+    pad_run("psx", pad_core, [], "")
+    pad_run("psx", core, ["--psx-dualshock"], "")
+    pad_run("other", pad_core, ["--psx-dualshock"], "")
     db.close()
 print("launch session integration passed")

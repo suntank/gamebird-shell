@@ -190,6 +190,92 @@ fi
            RetroArchBindings(&profile, pad, "").size() == 2 &&
            RetroArchBindings(nullptr, "External Pad", "n64").empty(),
            "stick fallback stays out of other systems, saved profiles and external pads");
+    Expect(defaults.find("input_player1_l2_btn = \"5\"") != std::string::npos &&
+           defaults.find("input_player1_r_btn = \"12\"") != std::string::npos,
+           "N64 R drives Z without retriggering AutoConfig R");
+    profile.retroarch_bindings[ButtonIndex(Button::R)] = "btn:4";
+    auto swapped = RetroArchBindings(&profile, pad, "n64");
+    Expect(std::find(swapped.begin(), swapped.end(), std::make_pair(std::string("l2"), std::string("btn:4"))) != swapped.end(),
+           "N64 follows a remapped R");
+    profile.retroarch_bindings[ButtonIndex(Button::L2)] = "btn:2";
+    const auto explicit_z = gb::core::BuildRetroArchInputConfig(
+        pad, RetroArchBindings(&profile, pad, "n64"));
+    Expect(explicit_z.find("input_player1_l2_btn = \"2\"") != std::string::npos &&
+           explicit_z.find("input_player1_r_btn = \"4\"") != std::string::npos,
+           "explicit N64 Z and R remain distinct");
+
+    LibraryState handheld;
+    handheld.input_profiles = ParseInputProfiles(
+        "GameBird Controls|RUp=btn:8,RDown=btn:9,RLeft=btn:10,RRight=btn:11,RL=btn:4,RR=btn:5,"
+        "RStart=btn:7,RSelect=btn:6;External Pad|RL-Up=axis:-1,RL-Right=axis:+0,RR=btn:9");
+    gb::platform::EvdevDeviceInfo gpio;
+    gpio.name = pad;
+    gpio.is_gamepad = true;
+    handheld.input_devices.push_back(gpio);
+    auto config = [](const ActiveRetroArchInput& active) {
+      return gb::core::BuildRetroArchInputConfig(active.device_name, active.bindings, active.indices);
+    };
+    auto select_game = [&](const char* system) {
+      handheld.menu_game.system_id = system;
+      return SelectRetroArchInput(handheld, RetroArchInputUse::Game);
+    };
+    const auto late = config(select_game("n64"));
+    Expect(late.find("input_player1_joypad_index = \"0\"") != std::string::npos &&
+           late.find("input_player1_l_y_minus_btn = \"8\"") != std::string::npos &&
+           late.find("input_player1_l_x_plus_btn = \"11\"") != std::string::npos &&
+           late.find("input_player1_l2_btn = \"5\"") != std::string::npos,
+           "lone GPIO pad gets handheld bindings before js0 is discovered");
+    handheld.input_devices[0].joypad_index = 0;
+    Expect(config(select_game("n64")) == late, "late and normal joystick association agree");
+    const auto* previous_flag = std::getenv("GAMEBIRD_PSX_DIGITAL");
+    const std::optional<std::string> previous = previous_flag
+        ? std::optional<std::string>(previous_flag) : std::nullopt;
+    unsetenv("GAMEBIRD_PSX_DIGITAL");
+    const auto dual = select_game("psx");
+    Expect(dual.psx_pad == PsxPad::DualShock &&
+           config(dual).find("input_player1_l_y_plus_btn = \"9\"") != std::string::npos &&
+           config(dual).find("input_player1_down_btn = \"9\"") != std::string::npos &&
+           config(dual).find("input_player1_r_btn = \"5\"") != std::string::npos &&
+           config(dual).find("input_player1_l2_btn") == std::string::npos,
+           "PS1 DualShock mirrors digital directions while preserving both shoulder buttons");
+    setenv("GAMEBIRD_PSX_DIGITAL", "1", 1);
+    const auto digital = select_game("psx");
+    Expect(digital.psx_pad == PsxPad::Digital && config(digital).find("l_y_plus") == std::string::npos &&
+           config(digital).find("input_player1_down_btn = \"9\"") != std::string::npos,
+           "PS1 digital fallback omits synthesized stick inputs");
+    Expect(config(select_game("n64")) == late, "PS1 fallback cannot disable the N64 stick");
+    if (previous) setenv("GAMEBIRD_PSX_DIGITAL", previous->c_str(), 1);
+    else unsetenv("GAMEBIRD_PSX_DIGITAL");
+    for (auto use : {RetroArchInputUse::SaveProfile, RetroArchInputUse::Menu}) {
+      const auto generic = SelectRetroArchInput(handheld, use);
+      Expect(generic.psx_pad == PsxPad::Default && config(generic) == config(digital),
+             "per-game controls stay out of saved input profiles and the RetroArch menu");
+    }
+    for (auto id : {"nes", "snes", "genesis", "gb", "gbc", "gba", "apps"}) {
+      const auto generic = select_game(id);
+      Expect(generic.psx_pad == PsxPad::Default && config(generic) == config(digital),
+             "unrelated systems retain the original digital inputs");
+    }
+    gb::platform::EvdevDeviceInfo external;
+    external.name = "External Pad";
+    external.is_gamepad = true;
+    external.joypad_index = 0;
+    handheld.input_devices[0].joypad_index = -1;
+    handheld.input_devices.push_back(external);
+    const auto active_pad = select_game("n64");
+    Expect(active_pad.device_name == external.name &&
+           config(active_pad).find("input_player1_l_y_minus_axis = \"-1\"") != std::string::npos &&
+           config(active_pad).find("input_player1_l_x_plus_axis = \"+0\"") != std::string::npos &&
+           config(active_pad).find("input_player1_l2_btn") == std::string::npos &&
+           select_game("psx").psx_pad == PsxPad::Default,
+           "late GPIO device never replaces a known external analog controller");
+    handheld.input_devices[0].joypad_index = 2;
+    const auto attached = select_game("n64");
+    Expect(attached.device_name == pad && attached.indices == std::vector<int>{2, 0},
+           "a known built-in joystick remains first even when an external pad owns js0");
+    handheld.tv_mode = true;
+    Expect(config(select_game("n64")) == config(active_pad) &&
+           select_game("psx").psx_pad == PsxPad::Default, "TV mode keeps external bindings");
   }
   {
     const auto wifi = ParseWifiConnection(

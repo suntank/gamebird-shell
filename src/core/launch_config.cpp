@@ -15,20 +15,6 @@
 namespace gb::core {
 namespace {
 
-std::string ReplaceAll(std::string input,
-                       const std::string& from,
-                       const std::string& to) {
-  if (from.empty()) {
-    return input;
-  }
-  size_t pos = 0;
-  while ((pos = input.find(from, pos)) != std::string::npos) {
-    input.replace(pos, from.size(), to);
-    pos += to.size();
-  }
-  return input;
-}
-
 bool TryGetLaunchOverride(db::Database& db,
                           const std::string& scope_type,
                           const std::string& scope_id,
@@ -305,9 +291,20 @@ bool ResolveEffectiveLaunch(db::Database& db,
       {"{title}", info.title},
       {"{game_id}", std::to_string(info.game_id)},
   };
+  // Parse the template once. A filename or title is data, even when it
+  // contains braces that look like one of our template variables.
   for (auto& token : out.argv) {
-    for (const auto& [key, value] : variables) {
-      token = ReplaceAll(token, key, value);
+    std::size_t pos = 0;
+    while ((pos = token.find_first_of("{}", pos)) != std::string::npos) {
+      const auto end = token.find('}', pos);
+      const auto key = token.substr(pos, end == std::string::npos ? end : end - pos + 1);
+      const auto variable = variables.find(key);
+      if (variable == variables.end()) {
+        error = "unresolved template variable: " + key;
+        return false;
+      }
+      token.replace(pos, key.size(), variable->second);
+      pos += variable->second.size();
     }
   }
   if (out.argv.empty() || out.argv.front().empty()) {
@@ -375,16 +372,6 @@ std::vector<LaunchIssue> ValidateEffectiveLaunch(const EffectiveLaunch& launch) 
     AddIssue(issues, LaunchIssueSeverity::Error,
              "ROM/app path is missing: " + launch.info.rom_path);
   }
-  // Package manifest arguments are literal, so braces are allowed in them.
-  if (launch.working_directory.empty()) {
-    for (const auto& token : launch.argv) {
-      if (token.find('{') != std::string::npos || token.find('}') != std::string::npos) {
-        AddIssue(issues, LaunchIssueSeverity::Error,
-                 "unresolved template variable in argument: " + token);
-      }
-    }
-  }
-
   if (launch.info.launch_type == "retroarch") {
     if (launch.effective_core.empty()) {
       AddIssue(issues, LaunchIssueSeverity::Error,

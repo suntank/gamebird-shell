@@ -498,8 +498,14 @@ bool EvdevInput::RefreshDevices(const bool force) {
   RemoveDevices(removed);
 
   std::set<std::string> open_paths;
-  for (const auto& dev : devices_) {
+  for (auto& dev : devices_) {
     open_paths.insert(dev.path);
+    // joydev can publish jsN after the matching evdev node is open. A
+    // directory change must refresh that association even if eventN persists.
+    if (dev.is_gamepad && dev.joypad_index < 0) {
+      PopulateJoystickMaps(dev);
+      if (dev.joypad_index >= 0) devices_changed_ = true;
+    }
   }
   for (const auto& path : desired) {
     if (!open_paths.count(path)) {
