@@ -33,6 +33,7 @@ cd source
 cmp packaging/gamebird/gamebird.cfg "$game/baseq2/gamebird.cfg"
 patch --batch -F0 -p1 < "$tools/physical-buttons.patch"
 patch --batch -F0 -p1 < "$tools/tv-controllers.patch"
+patch --batch -F0 -p1 < "$tools/tv-menus.patch"
 cmp <(grep '^bind ' packaging/gamebird/gamebird.cfg) <(grep '^bind ' "$game/baseq2/gamebird.cfg")
 
 "$tools/build-arm.sh"
@@ -42,6 +43,7 @@ sh tests/input/run_gamebird_tests.sh
 sh tests/input/run_event_tests.sh
 sh tests/input/run_sdl2_snes_tests.sh
 sh tests/screen_image/run_gamebird_hud_tests.sh
+sh tests/screen_image/run_tv_menu_tests.sh
 arm-linux-gnueabihf-gcc -std=c11 -D_DEFAULT_SOURCE -DYQ2ARCH='"test"' -DYQ2OSTYPE='"test"' \
     -O1 -UNDEBUG -ffunction-sections -fdata-sections -I. -static "$tools/test-labels.c" \
     src/client/cl_keyboard.c src/client/cl_splitscreen.c src/common/shared/shared.c \
@@ -54,9 +56,9 @@ sed -e 's/A \/ B                 Fire \/ jump/A (East) \/ B (South)  Fire \/ jum
     -e 's/North face button     Aim/North (X)             Aim/' \
     -e 's/East face button      Use/West (Y)              Use/' \
     -e '/^See packaging\/gamebird\/README.md/i\
-Apply physical-buttons.patch and then tv-controllers.patch with patch -p1 before\
-building. The release includes both patches and the build instructions in\
-tools/kit/platoon in the Game Bird shell source.\
+Before building, apply physical-buttons.patch, tv-controllers.patch and\
+tv-menus.patch in that order with patch -F0 -p1. See tools/kit/platoon in\
+the Game Bird shell source for the patches and build instructions.\
 ' "$game/README.txt" > ../payload/README.txt
 cd ../payload
 sha256sum README.txt baseq2/gamebird.cfg launch.sh quake2 | tee ../payload.sha256

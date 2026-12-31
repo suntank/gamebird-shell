@@ -23,7 +23,13 @@ bash tools/kit/platoon/build-arm.sh
 sha256sum ../quake2
 ```
 
-The trial binary SHA-256 is `a11367c8e5e988d0513bcbff1ff69197ea7c6da81f5c9b7de3d0d39924d91187`. To use the upstream tree instead of the archive, check out the pinned revision in a clean directory and apply `patch -F0 -p1 < physical-buttons.patch` followed by `patch -F0 -p1 < tv-controllers.patch` before building. Both patches use the pinned revision.
+The trial binary SHA-256 is `380ce0a30fe4927ccab7c90fa276bf14ec25d54b03806ef9dfbd23743c458c0e`. To build directly from the pinned upstream revision, start with a clean checkout and apply the three patches in order from its root.
+
+```sh
+patch -F0 -p1 < "$PATCH_DIR/physical-buttons.patch"
+patch -F0 -p1 < "$PATCH_DIR/tv-controllers.patch"
+patch -F0 -p1 < "$PATCH_DIR/tv-menus.patch"
+```
 
 ## Stage and test the image overlay
 
@@ -45,3 +51,10 @@ use the physical layout above with their own D-pad. Check the outer HUD
 corners in single player and split screen. A 5% inset applies to outer
 edges in TV mode. The sight and split divider stay in place. Recheck the
 handheld display, sound, and controls at 240×240 with HDMI disconnected.
+
+In each split layout, open Quartermaster, Collection and the pause menu.
+Check prices, currency, tabs, prompts and the last row while scrolling.
+Open Options and verify the name grid and button assignments. The HDMI
+layouts use whole-pixel font scaling and keep text inside each player's
+visible area. Run `sh tests/screen_image/run_tv_menu_tests.sh` from the
+patched client root to check draw positions and text scaling on the host.

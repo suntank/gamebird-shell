@@ -1,0 +1,1047 @@
+--- a/src/client/cl_screen.c
++++ b/src/client/cl_screen.c
+@@ -3137,0 +3138,2 @@ SCR_ShopCard(const quartermaster_panel_t
++#include "cl_tv_shop.inc"
++
+@@ -3143 +3145 @@ SCR_DrawQuartermasterPanel(const quarter
+-	if (SCR_SmallPanel(width) && (height < 220 || width < 224))
++	if (!SCR_TVMenu(width, height) && SCR_SmallPanel(width) && (height < 220 || width < 224))
+@@ -3217,0 +3220,8 @@ SCR_DrawQuartermasterPanel(const quarter
++	if (SCR_TVMenu(width, height))
++	{
++		if (counting)
++			Com_sprintf(animated_balance, sizeof(animated_balance), "%d Sprues", SCR_QMPurchaseBalance(purchase));
++		SCR_TVShop(panel, left, top, width, height, gamepad,
++			counting ? animated_balance : panel->balance, portrait, tier_label);
++		return;
++	}
+@@ -3837,0 +3848,2 @@ SCR_BagCard(int x, int y, int w, int h,
++#include "cl_tv_bags.inc"
++
+@@ -3883,0 +3896,6 @@ SCR_QMBags(char *data, int left, int top
++	if (SCR_TVMenu(width, height))
++	{
++		SCR_TVBags(left, top, width, height, row, series, balance, pellets, owned,
++			equipped, guns, available, style, other, receipt, gamepad, seconds, field, total, count);
++		return;
++	}
+@@ -5204,0 +5223,8 @@ SCR_DrawQuartermaster(char *layout, cons
++	/* Backdrop and fade cover every pixel. Inset only the menu at physical
++	 * screen edges, keeping the inner split boundaries available for text. */
++	const ss_viewport_t menu = SCR_GameBirdHUDViewport((ss_viewport_t){
++		.x = left, .y = top, .w = width, .h = height});
++	left = menu.x;
++	top = menu.y;
++	width = menu.w;
++	height = menu.h;
+@@ -5223 +5249,3 @@ SCR_DrawQuartermaster(char *layout, cons
+-	if (!strncmp(page, "qmscores ", 9))
++	if (!strncmp(page, "qmscores ", 9) && SCR_TVMenu(width, height))
++		SCR_TVShopScores(page, left, top, width, height, gamepad);
++	else if (!strncmp(page, "qmscores ", 9))
+--- a/src/client/cl_splitscreen.c
++++ b/src/client/cl_splitscreen.c
+@@ -276,0 +277,11 @@ SS_DrawCompactString(int x, int y, const
++/* TV split menus have 288x216 usable pixels in a four-way split. Keep
++ * 8x8 font strokes intact even when one long value needs the smaller size. */
++static void
++SS_DrawTVText(int x, int y, int width, const char *text, qboolean accent)
++{
++	if ((int)strlen(text) * 16 <= width)
++		SS_DrawString(x, y, text, accent, 2);
++	else
++		SS_DrawCompactString(x, y + 4, text, width / 8, accent);
++}
++
+@@ -2357,0 +2369,24 @@ SS_DrawViewportInventory(int slot_index,
++	const ss_viewport_t safe = SCR_GameBirdHUDViewport(*viewport);
++	if (safe.w >= 240 && safe.h >= 180 && (safe.w != viewport->w || safe.h != viewport->h))
++	{
++		Draw_Fill(viewport->x, viewport->y, viewport->w, viewport->h, PP_UI_SURFACE);
++		x = safe.x + 8;
++		y = safe.y + 6;
++		SS_DrawTVText(x, y, safe.w - 16, "INVENTORY", true);
++		display_items = Q_min(count, (safe.h - 72) / 22);
++		top = Q_clamp(selected_num - display_items / 2, 0, count - display_items);
++		for (i = top; i < top + display_items; ++i)
++		{
++			int item = index[i];
++			char line[128];
++			int row_y = y + 22 + (i - top) * 22;
++			qboolean selected = item == selected_item;
++			Com_sprintf(line, sizeof(line), "%3d %s", inv[item], cl.configstrings[CS_ITEMS + item]);
++			Draw_Fill(x - 3, row_y - 2, safe.w - 10, 20, selected ? PP_UI_FOCUS : PP_UI_ROW);
++			SS_DrawTVText(x, row_y, safe.w - 16, line, selected);
++		}
++		SS_DrawTVText(x, safe.y + safe.h - 41, safe.w - 16, "LEFT/RIGHT SELECT", false);
++		SS_DrawTVText(x, safe.y + safe.h - 21, safe.w - 16, "UP USE  DOWN BACK", false);
++		return;
++	}
++
+@@ -5613,0 +5649,28 @@ SS_DrawCompactSessionMenu(const ss_viewp
++static void
++SS_DrawTVSessionMenu(const ss_viewport_t *view, const ss_local_player_t *slot)
++{
++	int x = view->x + 8, width = view->w - 16;
++	int count = SS_SessionActionCount(slot);
++	int step = Q_min(30, (view->h - 78) / count);
++	SS_DrawTVText(x, view->y + 6, width,
++		va("P%d %s", slot->local_index + 1, SS_SlotDisplayName(slot)), true);
++	for (int row = 0; row < count; ++row)
++	{
++		int y = view->y + 30 + row * step;
++		qboolean selected = slot->menu_cursor == row;
++		Draw_Fill(x - 3, y, width + 6, step - 2, selected ? PP_UI_FOCUS : PP_UI_ROW);
++		if (selected) Draw_Fill(x - 3, y, 3, step - 2, PP_UI_BRASS);
++		SS_DrawTVText(x + 6, y + (step - 18) / 2, width - 6,
++			SS_SessionActionLabel(slot, row), selected);
++	}
++	int bottom = view->y + view->h;
++	SS_DrawTVText(x, bottom - 46, width, SS_GetDeviceLabel(slot->device_index), false);
++	qboolean keyboard = slot->device_index == 1;
++	qboolean use_b = Key_GetMenuKey(K_BTN_EAST) == K_ENTER;
++	qboolean exiting = slot->menu_cursor == SS_SESSION_ACTION_EXIT;
++	const char *hint = !SS_IsDeviceConnected(slot->device_index) ? "Reconnect pad" :
++		exiting ? (keyboard ? "Hold Enter 3s" : use_b ? "Hold B 3s" : "Hold A 3s") :
++		keyboard ? "Enter to select" : use_b ? "B to select" : "A to select";
++	SS_DrawTVText(x, bottom - 26, width, hint, exiting);
++}
++
+@@ -5643,0 +5707,9 @@ SS_DrawSessionOverlay(qboolean showing_w
++		const ss_viewport_t safe = SCR_GameBirdHUDViewport(*viewport);
++		qboolean tv = safe.w >= 240 && safe.h >= 180 &&
++			(safe.w != viewport->w || safe.h != viewport->h);
++		if (tv)
++		{
++			if (slot->menu_open || slot->state == SS_SLOT_DROPPED)
++				Draw_Fill(viewport->x, viewport->y, viewport->w, viewport->h, PP_UI_SURFACE);
++			viewport = &safe;
++		}
+@@ -5652 +5724,6 @@ SS_DrawSessionOverlay(qboolean showing_w
+-			if (compact)
++			if (tv)
++			{
++				SS_DrawTVText(viewport->x + 8, viewport->y + viewport->h / 2 - 8,
++					viewport->w - 16, status, true);
++			}
++			else if (compact)
+@@ -5668 +5745 @@ SS_DrawSessionOverlay(qboolean showing_w
+-			if ((compact) &&
++			if ((compact || tv) &&
+@@ -5697,5 +5774,12 @@ SS_DrawSessionOverlay(qboolean showing_w
+-		Draw_Fill(viewport->x, viewport->y, viewport->w, viewport->h, 0);
+-		Draw_Fill(viewport->x + 12, viewport->y + 12,
+-			viewport->w - 24, viewport->h - 24, 8);
+-		Draw_Fill(viewport->x + 16, viewport->y + 16,
+-			viewport->w - 32, viewport->h - 32, 0);
++		if (tv)
++		{
++			SS_DrawTVSessionMenu(viewport, slot);
++			scale = 1.0f;
++		}
++		else
++		{
++			Draw_Fill(viewport->x, viewport->y, viewport->w, viewport->h, 0);
++			Draw_Fill(viewport->x + 12, viewport->y + 12,
++				viewport->w - 24, viewport->h - 24, 8);
++			Draw_Fill(viewport->x + 16, viewport->y + 16,
++				viewport->w - 32, viewport->h - 32, 0);
+@@ -5703,2 +5787,2 @@ SS_DrawSessionOverlay(qboolean showing_w
+-		SS_DrawCenteredStringInRect(viewport, viewport->y + (int)(28 * scale),
+-			SS_SlotDisplayName(slot), true, scale);
++			SS_DrawCenteredStringInRect(viewport, viewport->y + (int)(28 * scale),
++				SS_SlotDisplayName(slot), true, scale);
+@@ -5706,3 +5790,3 @@ SS_DrawSessionOverlay(qboolean showing_w
+-		for (item = 0; item < SS_SessionActionCount(slot); ++item)
+-		{
+-			y = viewport->y + (int)((58 + item * 18) * scale);
++			for (item = 0; item < SS_SessionActionCount(slot); ++item)
++			{
++				y = viewport->y + (int)((58 + item * 18) * scale);
+@@ -5710,3 +5794,3 @@ SS_DrawSessionOverlay(qboolean showing_w
+-			SS_DrawCenteredStringInRect(viewport, y, SS_SessionActionLabel(slot, item),
+-				slot->menu_cursor == item, scale);
+-		}
++				SS_DrawCenteredStringInRect(viewport, y, SS_SessionActionLabel(slot, item),
++					slot->menu_cursor == item, scale);
++			}
+@@ -5714,3 +5798,4 @@ SS_DrawSessionOverlay(qboolean showing_w
+-		SS_DrawCenteredStringInRect(viewport,
+-			viewport->y + viewport->h - (int)(42 * scale),
+-			SS_GetDeviceLabel(slot->device_index), false, scale);
++			SS_DrawCenteredStringInRect(viewport,
++				viewport->y + viewport->h - (int)(42 * scale),
++				SS_GetDeviceLabel(slot->device_index), false, scale);
++		}
+@@ -5738,3 +5823,4 @@ SS_DrawSessionOverlay(qboolean showing_w
+-			SS_DrawCenteredStringInRect(viewport,
+-				viewport->y + viewport->h - (int)(26 * scale),
+-				SS_GetExitPrompt(slot), false, scale);
++			if (!tv)
++				SS_DrawCenteredStringInRect(viewport,
++					viewport->y + viewport->h - (int)(26 * scale),
++					SS_GetExitPrompt(slot), false, scale);
+@@ -5742,2 +5828,2 @@ SS_DrawSessionOverlay(qboolean showing_w
+-			Draw_Fill(viewport->x + 28,
+-				viewport->y + viewport->h - (int)(14 * scale),
++			int bar_y = viewport->y + viewport->h - (tv ? 8 : (int)(14 * scale));
++			Draw_Fill(viewport->x + 28, bar_y,
+@@ -5749,2 +5835 @@ SS_DrawSessionOverlay(qboolean showing_w
+-				Draw_Fill(viewport->x + 28,
+-					viewport->y + viewport->h - (int)(14 * scale),
++				Draw_Fill(viewport->x + 28, bar_y,
+--- /dev/null
++++ b/src/client/cl_tv_bags.inc
+@@ -0,0 +1,250 @@
++/* TV collection pages use one row of the server's grid and a large preview.
++ * Up/down changes the row and left/right moves the focus within it. Never
++ * shrink the original 320-pixel sheet into a half-height player viewport. */
++static void
++SCR_TVBags(int x, int y, int w, int h, int row, int series, int balance, int pellets,
++	const int *owned, const int *equipped, const byte *guns, unsigned available, unsigned style,
++	const char *other, const char *receipt, qboolean pad, int seconds, int field, int total,
++	const int *count)
++{
++	const int unit = w >= 512 && h >= 380 ? 2 : 1;
++	const int margin = 6 * unit, inner = w - 2 * margin;
++	const int end = y + h;
++	const char *confirm = pad ? "A" : "Enter";
++	const char *heading = "Collection", *name = "", *action = "";
++	const char *keys = pad ? "X Unlocks  Y Bags" : "C Unlocks  B Bags";
++	const char *shortcuts = pad ? "RS Series  LT Guns  LS Style" : "R Series  G Guns  V Style";
++	char meter[32], category[64], detail[64], status[64], tier[48], picture[MAX_QPATH] = "";
++	char tiles[BAG_DROPS][MAX_QPATH] = {{0}};
++	int columns = 0, focus = -1, checked = -1;
++	int slot = -1, paint = 0;
++	qboolean reveal = false;
++	const int per = series ? BAG_SECOND : BAG_COUNT;
++	Com_sprintf(meter, sizeof(meter), "S%d %d/%d", series + 1, total, per * BAG_SLOTS);
++
++	if (row == 0 || row == BAG_DONE)
++	{
++		heading = "Blind bags";
++		Com_sprintf(category, sizeof(category), "Series %02d   %d pellets", series + 1, pellets);
++		name = row == BAG_DONE ? "Finished?" : "Blind bag";
++		Com_sprintf(detail, sizeof(detail), "%d Sprues", balance);
++		Com_sprintf(status, sizeof(status), "%s%s", field && field < FIELD_USED ?
++			"Next spawn: " : "", Bag_FieldName(field));
++		action = row == BAG_DONE ? (seconds == -2 ? "Close" : seconds == -1 ? "Respawn" : "Ready") :
++			total == per * BAG_SLOTS && field ? "Series complete" :
++			balance < BAG_PRICE ? "Need 25 Sprues" : "Open for 25 Sprues";
++		keys = pad ? "X Skins  RS Series" : "C Skins  R Series";
++		shortcuts = pad ? "LT Guns  LS Style  Y Bags" : "G Guns  V Style  B Bags";
++	}
++	else if (row >= BAG_STYLE)
++	{
++		if (strlen(other) != BAG_OTHER || strspn(other, "0123") != BAG_OTHER) return;
++		int selected = row - BAG_STYLE;
++		const int skins = Bag_SkinCount(owned, BAG_ALL_DROPS);
++		const int classic = Bag_SkinCount(owned, BAG_MASK);
++		const unsigned flag = 1u << selected;
++		heading = "Style";
++		name = style_names[selected];
++		Com_sprintf(meter, sizeof(meter), "%d/%d skins", skins, BAG_SLOTS * BAG_DROPS);
++		Com_sprintf(category, sizeof(category), "%s   %d/%d", selected < 3 ? "Soldier" :
++			selected < 6 ? "Effect" : "Scoreboard", selected + 1, BAG_STYLES);
++		Q_strlcpy(detail, style_details[selected], sizeof(detail));
++		if (selected == 7)
++		{
++			int wall = classic, possible = BAG_TOTAL;
++			for (int i = 0; i < BAG_OTHER; ++i)
++			{
++				if (other[i] != '0') ++possible;
++				if (other[i] >= '2') ++wall;
++			}
++			Com_sprintf(status, sizeof(status), "Original wall   %d/%d", wall, possible);
++		}
++		else if (selected == 6)
++			Com_sprintf(status, sizeof(status), "Series 01   %d/%d", classic, BAG_TOTAL);
++		else
++			Com_sprintf(status, sizeof(status), "Skins   %d/%d", skins, (selected + 1)*4);
++		if (available & flag)
++			Q_strlcpy(status, style & flag ? "Equipped" : "Unlocked", sizeof(status));
++		action = !(available & flag) ? "Milestone locked" : style & flag ? "Remove" : "Equip";
++		keys = pad ? "X Skins  Y Bags" : "C Skins  B Bags";
++		shortcuts = pad ? "LS Skins  LT Guns" : "V Skins  G Guns";
++		Q_strlcpy(picture, available & flag ? va("bags/style%d.png", selected) :
++			"bags/locked.png", sizeof(picture));
++		/* Style uses two groups of four. Horizontal input swaps the group. */
++		columns = BAG_STYLES;
++		focus = selected;
++		for (int i = 0; i < columns; ++i)
++			Q_strlcpy(tiles[i], available & (1u << i) ? va("bags/style%d.png", i) :
++				"bags/locked.png", sizeof(tiles[i]));
++	}
++	else if (row >= BAG_ARMORY)
++	{
++		int gun = (row - BAG_ARMORY) / BAG_GUN_COLS;
++		int shared = equipped[BAG_WEAPON];
++		columns = BAG_GUN_COLS;
++		focus = (row - BAG_ARMORY) % columns;
++		int choice = Bag_ColumnPaint(series, focus);
++		int finish = Bag_GunPaint(shared, choice);
++		qboolean locked = !Bag_CanEquip(owned[BAG_WEAPON], choice);
++		heading = "Armory";
++		Com_sprintf(category, sizeof(category), "Gun %d/%d   Series %02d", gun+1, BAG_GUNS, series+1);
++		name = gun_names[gun];
++		Q_strlcpy(detail, locked ? "Locked finish" : bag_names[finish], sizeof(detail));
++		Com_sprintf(status, sizeof(status), "%s%s", locked ? "Unlock the weapon skin" :
++			!choice ? "Follows weapon default" : choice == BAG_ORIGINAL ?
++			"Always use original" : "Only this weapon", guns[gun] == choice ? " / Equipped" : "");
++		action = locked ? "Weapon skin locked" : choice && choice != guns[gun] ? "Equip" : "Use default";
++		keys = pad ? "LT Skins  Y Bags" : "G Skins  B Bags";
++		shortcuts = pad ? "RS Series  LS Style" : "R Series  V Style";
++		Q_strlcpy(picture, locked ? "bags/locked.png" :
++			va("bags/armory/%d_%d.png", gun, finish), sizeof(picture));
++		for (int i = 0; i < columns; ++i)
++		{
++			int id = Bag_ColumnPaint(series, i), n = Bag_GunPaint(shared, id);
++			Q_strlcpy(tiles[i], !Bag_CanEquip(owned[BAG_WEAPON], id) ? "bags/locked.png" :
++				n ? va("bags/armory/t%d_%d.png", gun, n) :
++				va("bags/armory/%d_0.png", gun), sizeof(tiles[i]));
++			if (guns[gun] == id) checked = i;
++		}
++	}
++	else if (row >= BAG_WALL)
++	{
++		if (strlen(other) != BAG_OTHER || strspn(other, "0123") != BAG_OTHER) return;
++		int group = Bag_Group(row, &focus), page = Bag_GroupPage(group);
++		int found = Bag_SkinCount(owned, BAG_ALL_DROPS), possible = BAG_DROPS * BAG_SLOTS;
++		for (int i = 0; i < BAG_OTHER; ++i)
++		{
++			if (other[i] != '0') ++possible;
++			if (other[i] >= '2') ++found;
++		}
++		heading = "Unlocks";
++		Com_sprintf(meter, sizeof(meter), "%d/%d", found, possible);
++		columns = Bag_GroupSize(group);
++		Com_sprintf(category, sizeof(category), "%s   %d/%d", group_names[group], focus+1, columns);
++		Com_sprintf(status, sizeof(status), "Group %d of %d", group+1, BAG_GROUPS);
++		for (int i = 0; i < columns; ++i)
++		{
++			char state = group < BAG_SLOTS ? (equipped[group] == i+1 ? '3' :
++				owned[group] & (1 << i) ? '2' : '1') :
++				other[row - focus + i - BAG_WALL - BAG_SLOTS * BAG_DROPS];
++			const char *art = "bags/locked.png";
++			if (state >= '2')
++			{
++				if (page == QM_PAGE_BAGS) art = va("bags/tile%d_%d.png", group, i+1);
++				else if (page == QM_PAGE_UPGRADES) art = SCR_QMArtName(true, group-BAG_GEAR, i+1);
++				else art = SCR_QMUnlockArt(page, i)->icon;
++			}
++			Q_strlcpy(tiles[i], art, sizeof(tiles[i]));
++			if (state == '3') checked = i;
++			if (i != focus) continue;
++			Q_strlcpy(picture, state >= '2' && QM_UnlockRows(page) ?
++				SCR_QMUnlockArt(page, i)->portrait : art, sizeof(picture));
++			Q_strlcpy(detail, state == '0' ? "Disabled" : state == '1' ? "Locked" :
++				state == '3' ? "Equipped" : "Owned", sizeof(detail));
++			if (state < '2') name = "Unknown";
++			else if (page == QM_PAGE_BAGS) name = bag_names[i+1];
++			else if (page == QM_PAGE_UPGRADES)
++			{
++				Com_sprintf(tier, sizeof(tier), "%s Tier %d", pp_upgrades[group-BAG_GEAR].name, i+1);
++				name = tier;
++			}
++			else name = PP_OfferCatalog(page)[Bag_OfferId(page, i)].name;
++		}
++		action = "View";
++		keys = pad ? "X Skins  Y Bags" : "C Skins  B Bags";
++		shortcuts = pad ? "D-pad Move" : "Arrows Move";
++	}
++	else
++	{
++		reveal = row > BAG_TOTAL;
++		slot = ((row - 1) % BAG_TOTAL) / BAG_COUNT;
++		focus = (row-1) % BAG_COUNT;
++		paint = focus + 1 + series*BAG_COUNT;
++		qboolean locked = !(owned[slot] & (1 << (paint-1)));
++		qboolean reward = paint > BAG_DROPS;
++		if (locked && reveal) return;
++		columns = BAG_COUNT;
++		Com_sprintf(category, sizeof(category), "%s  %d/%d  #%02d", group_names[slot], count[slot], per, paint);
++		name = locked ? "Unknown" : bag_names[paint];
++		Q_strlcpy(detail, locked && reward ? "Milestone reward" : locked ? "Locked" :
++			equipped[slot] == paint ? "Equipped" : reveal ? "Revealed" : "Preview", sizeof(detail));
++		if (locked && reward)
++			Q_strlcpy(status, paint == BAG_HOLO ? "Finish Series 01" : "Finish original wall", sizeof(status));
++		else Com_sprintf(status, sizeof(status), "%d pellets", pellets);
++		action = locked && reward ? "View milestone" : locked ?
++			(pellets >= BAG_CRAFT ? "Craft for 5 pellets" : "Need 5 pellets") :
++			equipped[slot] != paint ? "Equip" : reveal ? "View collection" : "Unequip";
++		if (locked && reward) confirm = pad ? "LS" : "V";
++		if (locked) Q_strlcpy(picture, "bags/locked.png", sizeof(picture));
++		for (int i = 0; i < columns; ++i)
++		{
++			int id = i+1+series*BAG_COUNT;
++			Q_strlcpy(tiles[i], owned[slot] & (1 << (id-1)) ?
++				va("bags/tile%d_%d.png", slot, id) : "bags/locked.png", sizeof(tiles[i]));
++			if (equipped[slot] == id) checked = i;
++		}
++	}
++
++	Draw_Fill(x, y, w, h, PP_UI_SURFACE);
++	Draw_Fill(x, y, w, 24*unit, PP_UI_FOCUS);
++	SCR_TVText(x+margin, y+12*unit-8, inner, heading, 2, true);
++	int mw = strlen(meter)*8*unit;
++	SCR_TVText(x+w-margin-mw, y+8*unit, mw, meter, unit, false);
++
++	const int band = end - 72*unit;
++	const int top = y + 28*unit;
++	int stride = columns ? Q_min(inner/columns, (band-top)/3) : 0;
++	int size = Q_min(w/3, band-top-stride-4*unit);
++	int tx = x + size + 2*margin, tw = x + w - margin - tx;
++	int art_y = top + (band-top-stride-size)/2;
++	if (*picture) SCR_TVArt(x+margin, art_y, size, size, picture);
++	else if (slot >= 0)
++	{
++		quartermaster_canvas_t c = {x+margin, art_y, 1, 1, false};
++		SCR_QMBagPreview(&c, 0, 0, size, slot, paint, equipped, guns, reveal);
++	}
++	else
++	{
++		int foil = size*137/183;
++		int fx = x+margin+(size-foil)/2;
++		SCR_TVArt(fx, art_y, foil, size, "bags/foil.png");
++		if (series) SCR_TVArt(fx, art_y, foil, size, "bags/foil2.png");
++	}
++	/* Keep the full name when a long weapon or perk spans two lines.
++	 * A long word needs a native 8px cell if it cannot fit in two 16px rows. */
++	int length;
++	const char *second = SCR_CenterLine(name, tw/16, &length);
++	int name_scale = (int)strlen(second) <= tw/16 ? 2 : 1;
++	int lines = (int)strlen(name)*8*name_scale > tw ? 2 : 1;
++	int name_height = (8*name_scale + 2)*lines - 2;
++	int body = top + (band-top-stride-22*unit-name_height)/2;
++	SCR_TVText(tx, body, tw, category, unit, true);
++	SCR_TVWrap(tx, body+11*unit, tw, name, name_scale, lines, false);
++	SCR_TVText(tx, body+14*unit+name_height, tw, detail, unit, true);
++	for (int i = 0; i < columns; ++i)
++	{
++		int left = x + (w - columns*stride)/2 + i*stride;
++		int ty = band - stride;
++		Draw_Fill(left, ty, stride, stride, focus == i ? PP_UI_BRASS : PP_UI_ROW);
++		SCR_TVArt(left+2*unit, ty+2*unit, stride-4*unit, stride-4*unit, tiles[i]);
++		if (checked == i || (row >= BAG_STYLE && row < BAG_DONE && (style & (1u << i))))
++			SCR_TVArt(left+stride/2, ty+stride/2, stride/2, stride/2, "bags/check.png");
++	}
++	SCR_TVWrap(x+margin, band+unit, inner, *receipt ? receipt : status, unit, 2, true);
++	const char *button = va("[%s] %s", confirm, action);
++	qboolean large = (int)strlen(button)*16 <= inner;
++	Draw_Fill(x, end-51*unit, w, 23*unit, PP_UI_FOCUS);
++	Draw_Fill(x, end-51*unit, 3*unit, 23*unit, PP_UI_BRASS);
++	SCR_TVText(x+margin, end-40*unit-(large ? 8 : 4), inner, button, large ? 2 : 1, true);
++	SCR_TVText(x+margin, end-25*unit, inner, shortcuts, unit, false);
++	SCR_TVText(x+margin, end-13*unit, inner, keys, unit, false);
++	const char *back = pad ? "B Back" : "Esc Back";
++	SCR_TVText(x+w-margin-(int)strlen(back)*8*unit, end-13*unit, 8*8*unit, back, unit, true);
++	if (seconds >= 0)
++	{
++		const char *timer = va("%ds", seconds);
++		int timer_width = strlen(timer)*8*unit;
++		if (timer_width + (int)strlen(shortcuts)*8*unit + 4 <= inner)
++			SCR_TVText(x+w-margin-timer_width, end-25*unit, timer_width, timer, unit, true);
++	}
++}
+--- /dev/null
++++ b/src/client/cl_tv_shop.inc
+@@ -0,0 +1,237 @@
++/* A TV splits a 640x480 mode into short, sometimes narrow views. Keep
++ * text on whole 8x8 or 16x16 cells and window the rows around the cursor.
++ * Coordinates here are pixels in the player's already inset viewport. */
++static qboolean
++SCR_TVMenu(int width, int height)
++{
++	const char *tv = getenv("GAMEBIRD_TV_MODE");
++	return tv && !strcmp(tv, "1") && width >= 256 && height >= 190;
++}
++
++static void
++SCR_TVText(int x, int y, int width, const char *text, int scale, qboolean accent)
++{
++	int cells = width / (8 * scale), len = (int)strlen(text);
++	for (int i = 0; i < cells && i < len; ++i)
++	{
++		int glyph = len > cells && i >= cells - 2 ? '.' : (unsigned char)text[i];
++		Draw_CharScaled(x + i * (8 * scale), y, glyph ^ (accent ? 128 : 0), scale);
++	}
++}
++
++static int
++SCR_TVWrap(int x, int y, int width, const char *text, int scale, int rows, qboolean accent)
++{
++	int columns = width / (8 * scale);
++	while (columns > 0 && rows-- > 0 && *text)
++	{
++		int length;
++		const char *next = SCR_CenterLine(text, columns, &length);
++		for (int i = 0; i < length; ++i)
++		{
++			int glyph = !rows && *next && i >= length - 2 ? '.' : (unsigned char)text[i];
++			Draw_CharScaled(x + i * (8 * scale), y, glyph ^ (accent ? 128 : 0), scale);
++		}
++		text = next;
++		y += 8 * scale + 2;
++	}
++	return y;
++}
++
++static void
++SCR_TVArt(int x, int y, int w, int h, const char *path)
++{
++	int pw, ph;
++	if (!path || !*path || w <= 0 || h <= 0) return;
++	Draw_GetPicSize(&pw, &ph, path);
++	if (pw <= 0 || ph <= 0) return;
++	float fit = fminf(w / (float)pw, h / (float)ph);
++	int dw = Q_clamp((int)(pw * fit + .5f), 1, w);
++	int dh = Q_clamp((int)(ph * fit + .5f), 1, h);
++	Draw_StretchPic(x + (w - dw) / 2, y + (h - dh) / 2, dw, dh, path);
++}
++
++/* Server rows use space padding for fixed columns. Keep prices and tier
++ * changes while removing padding and the redundant selection arrow. */
++static void
++SCR_TVRowText(char *out, int capacity, const char *in)
++{
++	int i = 0;
++	for (; *in && i < capacity - 1; ++in)
++	{
++		if (!i && *in == '>') continue;
++		if (*in == ' ' && (!i || out[i - 1] == ' ' || out[i - 1] == '+')) continue;
++		out[i++] = *in;
++	}
++	if (i && out[i - 1] == ' ') --i;
++	out[i] = 0;
++}
++
++static void
++SCR_TVShop(const quartermaster_panel_t *p, int x, int y, int w, int h, qboolean pad,
++	const char *balance, const char *portrait, const char *tier)
++{
++	static const char *const pages[QM_PAGE_COUNT] = {
++		"UPGRADES", "RESUPPLY", "WEAPONS", "PERKS", "ULTIMATES", "MUTATIONS",
++		"ZOMBIE ULTS", "BLIND BAGS", "ZOMBIE GEAR", "PERKS", "ULTIMATES"
++	};
++	const char *title = pages[p->page];
++	const char *details = p->preview[0];
++	if (p->page == QM_PAGE_PERKS && p->focus >= 0 &&
++		QM_PerkForRow(p->focus) == PERK_GRAPPLING_HOOK && SCR_UsingGameBirdControls(pad))
++		details = "Mod + B fires or releases the hook.";
++
++	const quartermaster_line_t *rows[QM_RESUPPLY_ROWS + 1];
++	int count = 0, selected = -1;
++	const quartermaster_line_t bags = {"Visit counter", true};
++	if (p->page == QM_PAGE_BAGS)
++	{
++		rows[count++] = &bags;
++		selected = p->ready.selected ? -1 : 0;
++		portrait = "bags/foil.png";
++		details = "Open bags, browse skins and customize your kit.";
++	}
++	else for (int i = 0; i < QM_RESUPPLY_ROWS; ++i)
++	{
++		if (!p->rows[i].text[0]) continue;
++		if (p->rows[i].selected) selected = count;
++		rows[count++] = &p->rows[i];
++	}
++	if (p->ready.text[0])
++	{
++		if (p->ready.selected) selected = count;
++		rows[count++] = &p->ready;
++	}
++	qboolean tall = h >= 350;
++	int inset = 8, inner = w - 2 * inset;
++	int wallet_scale = w >= 480 && (int)(strlen(balance) + strlen(title)) * 16 + 12 <= inner ? 2 : 1;
++	int wallet = Q_min(inner - 96, (int)strlen(balance) * 8 * wallet_scale);
++	int title_scale = (int)strlen(title) * 16 <= inner - wallet - 6 ? 2 : 1;
++	int header = tall ? 55 : 39;
++	int footer = tall ? 110 : 74;
++	int list_h = h - header - footer;
++	int art_w = w >= 480 && *portrait ? Q_min(w / 3, list_h + 16) : 0;
++	if (p->page == QM_PAGE_BAGS && !art_w) art_w = Q_min(w / 4, list_h - 8);
++	int list_w = inner - art_w;
++	int left = x + inset;
++	int bottom = y + h;
++	Draw_Fill(x, y, w, h, PP_UI_SURFACE);
++	Draw_Fill(x, y, w, 24, PP_UI_ROW);
++	Draw_Fill(x, y, 3, 24, PP_UI_BRASS);
++	SCR_TVText(left, y + 12 - 4 * title_scale, inner - wallet - 6, title, title_scale, true);
++	SCR_TVText(left + inner - wallet, y + 12 - 4 * wallet_scale, wallet, balance, wallet_scale, false);
++	const char *notice = p->heading[0] ? p->heading : p->earnings;
++	if (!*notice) notice = "Quartermaster";
++	SCR_TVText(left, y + (tall ? 31 : 27), inner, notice,
++		tall && (int)strlen(notice) * 16 <= inner ? 2 : 1, false);
++
++	int stride = tall ? 24 : w >= 480 ? 21 : 14;
++	int focus_h = 40;
++	int visible = Q_min(count, 1 + (list_h - focus_h) / stride);
++	int first = Q_clamp(selected - visible / 2, 0, count - visible);
++	int row_y = y + header;
++	for (int i = first; i < first + visible; i++)
++	{
++		qboolean focus = i == selected;
++		int height = focus ? focus_h : stride;
++		int text_w = list_w - 16;
++		char line[64];
++		SCR_TVRowText(line, sizeof(line), rows[i]->text);
++		Draw_Fill(left, row_y, list_w - 5, height - 1, focus ? PP_UI_FOCUS : PP_UI_ROW);
++		if (focus) Draw_Fill(left, row_y, 3, height - 1, PP_UI_BRASS);
++		int scale = (focus || stride >= 20) && (int)strlen(line) * 16 <= text_w ? 2 : 1;
++		int lines = 1;
++		if (focus && scale == 1)
++		{
++			/* Prefer two large lines, but never drop the price on a long offer. */
++			int chars;
++			const char *second = SCR_CenterLine(line, text_w / 16, &chars);
++			if ((int)strlen(second) <= text_w / 16) scale = 2;
++			if ((int)strlen(line) * scale * 8 > text_w) lines = 2;
++		}
++		int text_h = (8 * scale + 2) * lines - 2;
++		SCR_TVWrap(left + 6, row_y + (height - text_h) / 2, text_w, line, scale, lines, focus);
++		row_y += height;
++	}
++	if (count > visible)
++	{
++		Draw_Fill(left + list_w - 3, y + header, 3, list_h, PP_UI_EDGE);
++		Draw_Fill(left + list_w - 3, y + header + list_h * first / count,
++			3, list_h * visible / count, PP_UI_BRASS);
++	}
++	if (art_w)
++	{
++		int art_x = left + list_w + 5;
++		SCR_TVArt(art_x, y + header, art_w - 5, list_h - 22, portrait);
++		SCR_TVWrap(art_x, y + header + list_h - 20, art_w - 5, tier, 1, 2, true);
++	}
++	int foot = bottom - footer;
++	Draw_Fill(left, foot + 2, inner, 1, PP_UI_EDGE);
++	int py = foot + 6;
++	const char *info[] = { details, p->preview[1], p->feedback };
++	for (int i = 0; i < ARRLEN(info); ++i)
++	{
++		const char *text = info[i];
++		if (!*text) continue;
++		if (i == 2 && !strncmp(text, QM_SELECT_HINT, sizeof(QM_SELECT_HINT) - 1))
++			text += sizeof(QM_SELECT_HINT) - 1;
++		int size = (tall || (i < 2 && w >= 480)) && (int)strlen(text) * 16 <= inner ? 2 : 1;
++		int limit = (bottom - (tall ? 30 : 16) - py) / (size * 8 + 2);
++		py = SCR_TVWrap(left, py, inner, text, size, Q_min(limit, 2), i != 0);
++	}
++	const char *action = p->locker || p->live ? "Close" : p->respawn ? "Spawn" : "Ready";
++	const char *controls = pad ? va("L/R Tabs   A Select   Start %s", action) :
++		(p->respawn || p->locker ? "A/D Tabs  Enter Select  Esc Back" : "A/D Tabs   Enter Select");
++	Draw_Fill(x, bottom - (tall ? 29 : 16), w, tall ? 29 : 16, PP_UI_ROW);
++	int scale = w >= 520 && tall && (int)strlen(controls) * 16 <= inner ? 2 : 1;
++	SCR_TVText(left, bottom - (tall ? 15 : 8) - scale * 4, inner, controls, scale, false);
++}
++
++/* The intermission table is already paged by the server. Keep all twelve
++ * places visible, with consistent columns for score and ready state. */
++static void
++SCR_TVShopScores(char *layout, int x, int y, int w, int h, qboolean pad)
++{
++	int scale = h >= 380 && w >= 560 ? 2 : 1;
++	int stride = (h - 64 * scale) / 12;
++	int width = w - 12;
++	Draw_Fill(x, y, w, h, PP_UI_SURFACE);
++	while (layout && *layout)
++	{
++		if (strcmp(COM_Parse(&layout), "yv")) continue;
++		int pos = atoi(COM_Parse(&layout));
++		qboolean accent = !strcmp(COM_Parse(&layout), "string2");
++		const char *text = COM_Parse(&layout);
++		int top = y + 4 * scale;
++		if (pos == 34) { text = "  # PLAYER            SCORE STATE"; top += 13 * scale; }
++		else if (pos >= 49 && pos < 193)
++		{
++			int row = (pos - 49) / 12;
++			top = y + 28 * scale + row * stride;
++			Draw_Fill(x + 3, top, w - 6, stride - 1, accent ? PP_UI_FOCUS : PP_UI_ROW);
++			top += (stride - 8 * scale) / 2;
++		}
++		else if (pos == 197) top = y + h - 28 * scale;
++		else if (pos == 216)
++		{
++			top = y + h - 13 * scale;
++			text = pad ? "A  UNREADY" : "FIRE  UNREADY";
++		}
++		else if (pos != 15) continue;
++		char compact[64];
++		/* QM_SendScores leaves three spaces between score and status.
++		 * Keep the fixed-width name and score fields on both ready states. */
++		if (pos >= 49 && pos < 193 && strlen(text) >= 34 &&
++			!strncmp(text + 27, "   ", 3))
++		{
++			Com_sprintf(compact, sizeof(compact), "%.27s %s", text, text + 30);
++			text = compact;
++		}
++		else if ((int)strlen(text) * scale * 8 > width)
++		{
++			SCR_TVRowText(compact, sizeof(compact), text);
++			text = compact;
++		}
++		SCR_TVText(x + 6, top, width, text, scale, accent);
++	}
++}
+--- a/src/client/menu/splitprofile.inc
++++ b/src/client/menu/splitprofile.inc
+@@ -271 +271,3 @@ M_SplitProfile_Draw(const ss_local_playe
+-	float scale = Q_max(1.0f, Q_min(w / 245.0f, h / 155.0f));
++	const char *tv = getenv("GAMEBIRD_TV_MODE");
++	qboolean tv_pixels = tv && !strcmp(tv, "1") && w >= 240 && h >= 180;
++	float scale = tv_pixels ? 2.0f : Q_max(1.0f, Q_min(w / 245.0f, h / 155.0f));
+@@ -332 +334 @@ M_SplitProfile_Draw(const ss_local_playe
+-		int row_height = Q_clamp((footer - top) / rows, glyph + 1, 2 * glyph);
++		int row_height = Q_clamp((footer - top) / rows, glyph + (tv_pixels ? 6 : 1), 2 * glyph);
+@@ -383 +385,2 @@ M_SplitProfile_Draw(const ss_local_playe
+-				SplitScreenLobby_DrawText(left, footer, width, value, scale, false);
++				SplitScreenLobby_DrawText(left, footer, width, value,
++					tv_pixels && strlen(value) * glyph > (size_t)width ? 1 : scale, false);
+@@ -396 +399,2 @@ M_SplitProfile_Draw(const ss_local_playe
+-			hint = width >= 28 * glyph ? "Press button / Start cancels" : "Press button";
++			hint = width >= 28 * glyph ? "Press button / Start cancels" :
++				tv_pixels ? "Start to cancel" : "Press button";
+@@ -410 +414,2 @@ M_SplitProfile_Draw(const ss_local_playe
+-		SplitScreenLobby_DrawText(left, footer, width, hint, scale, true);
++		SplitScreenLobby_DrawText(left, footer, width, hint,
++			tv_pixels && strlen(hint) * glyph > (size_t)width ? 1 : scale, true);
+--- /dev/null
++++ b/tests/screen_image/run_tv_menu_tests.sh
+@@ -0,0 +1,18 @@
++#!/bin/sh
++# Exercise the real TV menu renderers without changing the current display.
++set -eu
++cd "$(dirname "$0")/../.."
++out=$(mktemp -d)
++trap 'rm -rf "$out"' EXIT HUP INT TERM
++build_and_run() {
++    name="$1"
++    shift
++    ${CC:-cc} -std=c11 -D_DEFAULT_SOURCE -DYQ2ARCH='"test"' -DYQ2OSTYPE='"test"' \
++        -O1 -UNDEBUG -ffunction-sections -fdata-sections ${TEST_CFLAGS:-} \
++        "tests/screen_image/${name}_test.c" "$@" src/common/shared/shared.c \
++        -Wl,--gc-sections ${TEST_LDFLAGS:-} -lm -o "$out/$name"
++    "$out/$name"
++}
++build_and_run tv_shop src/common/pp_rules.c
++build_and_run tv_bags src/common/pp_rules.c
++build_and_run tv_pause src/client/menu/menu.c src/client/cl_screen.c
+--- /dev/null
++++ b/tests/screen_image/tv_bags_test.c
+@@ -0,0 +1,49 @@
++#include <assert.h>
++#include "../../src/client/cl_screen.c"
++client_static_t cls;
++client_state_t cl;
++viddef_t viddef;
++void Com_Printf(const char *fmt, ...){}
++void Com_DPrintf(const char *fmt, ...){}
++static int width,height,nruns,row,draws;
++static unsigned char cells[480][640];
++static void validate(int x,int y,int w,int h) {
++  if (x<17||y<19||x+w>17+width||y+h>19+height||w<=0||h<=0){
++    fprintf(stderr,"bounds %dx%d on %d: %d,%d:%d,%d\n",width,height,row,x,y,w,h);abort();
++  }
++}
++void Draw_Fill(int x,int y,int w,int h,int c) {validate(x,y,w,h);}
++void Draw_GetPicSize(int *w, int *h, const char *name){*w=128;*h=128;}
++void Draw_StretchPic(int x,int y,int w,int h,const char *name){validate(x,y,w,h);}
++void Draw_CharScaled(int x,int y,int c,float f) {
++  assert(f==1||f==2);
++  int d=8*f;
++  ++draws;
++  validate(x,y,d,d);
++  for(int i=x;i<x+d;i++)for(int j=y;j<y+d;j++){
++    if(cells[j][i]) {fprintf(stderr,"overlap at %d %d row %d size %dx%d, %c over %c\n",i,j,row,width,height,c&127,cells[j][i]&127);abort();}
++    cells[j][i]=c;
++  }
++}
++int main(void){
++ int dims[][2]={{288,216},{576,216},{576,432},{256,190},{512,380},{288,432}};
++ int owned[BAG_SLOTS],equipped[BAG_SLOTS],count[BAG_SLOTS];
++ byte guns[BAG_GUNS]={0};
++ char other[BAG_OTHER+1]={0};
++ for(int d=0;d<6;d++){
++  width=dims[d][0];height=dims[d][1];
++  for(int fill=0;fill<3;fill++)for(int pad=0;pad<2;pad++)for(int series=0;series<2;series++){
++    memset(other,'1'+fill,BAG_OTHER);
++    int per=series?BAG_SECOND:BAG_COUNT;
++    for(int i=0;i<BAG_SLOTS;i++){owned[i]=fill?65535:0;equipped[i]=fill?i+1:0;count[i]=fill?per:0;}
++    for(row=0;row<=BAG_DONE;row++){
++      if(row>BAG_TOTAL&&row<BAG_WALL&&!fill)continue;
++      memset(cells,0,sizeof(cells));draws=0;
++      SCR_TVBags(17,19,width,height,row,series,INT_MAX,INT_MAX,owned,equipped,guns,fill?255:0,fill?7:0,other,fill==2?"Unable to equip that title during the match. Test 0123456789":"",pad,120,FIELD_CHARGE,fill?per*BAG_SLOTS:0,count);
++      assert(draws);
++      nruns++;
++    }
++  }
++ }
++ printf("TV collection page bounds and integer text %d layouts passed\n",nruns);
++}
+--- /dev/null
++++ b/tests/screen_image/tv_pause_test.c
+@@ -0,0 +1,67 @@
++#include "../../src/client/cl_splitscreen.c"
++#include <assert.h>
++client_static_t cls;
++client_state_t cl;
++viddef_t viddef;
++qboolean japanese_confirm;
++char *keybindings[K_LAST];
++qboolean IN_NumpadIsOn(void) {return false;}
++float Cvar_VariableValue(const char *name){return 1;}
++int draws;
++ss_viewport_t outer,box;
++byte letters[480][640];
++static int trials;
++void begin(void){memset(letters,0,sizeof(letters));draws=0;trials++;}
++void Draw_Fill(int x,int y,int w,int h,int c){
++    assert(x>=outer.x && y>=outer.y && w>0 && h>0 && x+w<=outer.x+outer.w && y+h<=outer.y+outer.h);
++}
++void Draw_CharScaled(int x,int y,int num,float scale){
++    assert(scale==1||scale==2); int w=8*scale;
++    assert(x>=box.x && y>=box.y && x+w<=box.x+box.w && y+w<=box.y+box.h);
++    for(int a=y;a<y+w;a++)for(int b=x;b<x+w;b++)assert(!letters[a][b]++);
++    draws++;
++}
++void Com_Printf(const char *fmt, ...) {}
++void Com_Error(int code, const char *fmt, ...) { abort(); }
++char *Key_KeynumToString(int key) { return "Key"; }
++qboolean Key_IsGameBirdPad(int pad) { return true; }
++char *Key_KeynumToString_Joy(int key, int pad) { return "North"; }
++int main(void){
++    setenv("GAMEBIRD_TV_MODE","1",1);
++    viddef.width=640;viddef.height=480;
++    cl.frame.valid=true;
++    cl.frame.playerstate.stats[STAT_LAYOUTS]=2|LAYOUT_COLLECTION|LAYOUT_DEATHMATCH|LAYOUT_LOCAL_SHOP;
++    ss_state.slots[0].active=1;
++    SS_SetDetectedGamepadCount(4);
++    for(int count=2;count<=4;count++){
++        ss_viewport_t v[4];
++        SS_CalcViewports(count,640,480,v);
++        for(int seat=0;seat<count;seat++){
++            outer=v[seat];box=SCR_GameBirdHUDViewport(outer);
++            assert(box.w==288||box.w==576);
++            ss_local_player_t *slot=&ss_state.slots[seat];
++            slot->active=1;slot->device_index=seat+2;slot->local_index=seat;
++            snprintf(slot->profile.name,sizeof(slot->profile.name),"ABCDEFGHIJKLMNO");
++            slot->frame = cl.frame; slot->connection_state = ca_active; slot->snapshot_valid=true;
++            assert(SS_SessionActionCount(slot)==5);
++            for(int i=0;i<5;i++){
++                slot->menu_cursor=i;
++                begin();SS_DrawTVSessionMenu(&box,slot);assert(draws>20);
++            }
++            for(int i=0;i<3;i++) for(int j=0;j< (i==2?40:i?13:11);j++){
++                slot->profile_menu.page=i;
++                slot->profile_menu.character=j;
++                slot->profile_menu.row=j;
++                slot->profile_menu.mapping=j;
++                begin();M_SplitProfile_Draw(slot,box.x,box.y,box.w,box.h);assert(draws>30);
++            }
++            for(int i=0;i<25;i++){
++                cl.inventory[i]=1000+i;
++                strcpy(cl.configstrings[CS_ITEMS+i],"Special deployable grenade");
++                cl.frame.playerstate.stats[STAT_SELECTED_ITEM]=i;
++                begin();SS_DrawViewportInventory(0,&outer,1);assert(draws>20);
++            }
++        }
++    }
++    printf("OK: %d pause, options, button map, name grid and inventory screens over two/three/four players. Safe bounds. Integral font pixels. No overlapping glyphs.\n",trials);
++}
+--- /dev/null
++++ b/tests/screen_image/tv_shop_test.c
+@@ -0,0 +1,194 @@
++/* Run the real shop and bag decoders and drawing code at the TV's output
++ * resolution. The optional trace feeds the visual test renderer. */
++#include "../../src/client/cl_screen.c"
++#include <assert.h>
++
++client_static_t cls;
++client_state_t cl;
++viddef_t viddef;
++static cvar_t hud;
++static FILE *trace;
++static int errors, count, players, slot, page, x0, sy0, x1, sy1;
++static unsigned char busy[480][640];
++static int checked;
++
++static void fail(const char *why, int x, int y, int w, int h)
++{
++    if (++errors <= 24)
++        fprintf(stderr, "%dp slot=%d page=%d %s at (%d,%d) %dx%d\n",
++            players, slot, page, why, x, y, w, h);
++}
++
++void Draw_SetUIOpacity(float a) {}
++void Draw_GetPicSize(int *w, int *h, const char *name) { *w = *h = 32; }
++void Draw_Fill(int x, int y, int w, int h, int c)
++{
++    if (x < x0 || x+w > x1 || y < sy0 || y+h > sy1) fail("fill outside viewport",x,y,w,h);
++    if (trace) fprintf(trace,"F %d %d %d %d %d\n",x,y,w,h,c);
++}
++void Draw_StretchPic(int x, int y, int w, int h, const char *name)
++{
++    if (x < x0 || x+w > x1 || y < sy0 || y+h > sy1) fail("art outside viewport",x,y,w,h);
++    if (trace) fprintf(trace,"P %d %d %d %d %s\n",x,y,w,h,name);
++}
++void Draw_PicScaled(int x, int y, const char *name, float s) { Draw_StretchPic(x,y,32*s,32*s,name); }
++void Draw_CharScaled(int x, int y, int c, float s)
++{
++    if ((c & 127)==32) return;
++    int d = (int)(8*s);
++    if (s<1 || s!=(int)s) fail("non-native font",x,y,d,d);
++    if (x < Q_max(32,x0) || y < Q_max(24,sy0) || x+d > Q_min(x1,608) || y+d > Q_min(sy1,456))
++        fail("text outside TV safe area",x,y,d,d);
++    int collision = 0;
++    for (int j=Q_max(0,y); j<Q_min(y+d,480); j++)
++        for (int i=Q_max(0,x); i<Q_min(x+d,640); i++)
++        {
++            if (busy[j][i]) collision=1;
++            busy[j][i]=1;
++        }
++    if (collision) fail("overlapping character cells",x,y,d,d);
++    if (trace) fprintf(trace,"C %d %d %d %d %d\n",x,y,d,d,c & 255);
++    count++;
++}
++void DrawStringScaled(int x,int y,const char *s,float k)
++{ for (; *s; x+=(int)(8*k),s++) Draw_CharScaled(x,y,*s,k); }
++void DrawAltStringScaled(int x,int y,const char *s,float k)
++{ for (; *s; x+=(int)(8*k),s++) Draw_CharScaled(x,y,*s ^ 128,k); }
++void Com_DPrintf(const char *fmt, ...) {}
++void Com_Printf(const char *fmt, ...) {}
++qboolean Key_UsingGamepad(void) { return true; }
++qboolean Key_IsGameBirdPad(int pad) { return false; }
++char *keybindings[K_LAST];
++char *Key_KeynumToString(int k) { return "E"; }
++char *Key_KeynumToString_Joy(int k, int pad) { return "A"; }
++ss_local_player_t *SS_GetSlot(int i) { return NULL; }
++const char *SS_PadBindingOverride(const ss_local_player_t *s,int key) { return NULL; }
++
++/* Match QM_SendScores and QM_SendLayout. The server sends the last seven
++ * weapons, all twelve refill rows and up to twelve scores in one packet. */
++static void server_page(char *layout, size_t size, int which)
++{
++    static const char *const weapons[] = {
++        "Shotgun", "Super Shotgun", "Grenade Launcher", "Rocket Launcher",
++        "Sniper Rifle", "Flame Thrower", "Thunderhead"
++    };
++    static const char *const refills[] = {
++        "Health", "Armor", "Light", "Heavy", "Shells", "Sniper", "40mm",
++        "Grenades", "Mines", "Rockets", "Napalm", "Mortar"
++    };
++    if (which==-7)
++    {
++        Q_strlcpy(layout, "quartermaster qmscores xv 16 yv 15 string2 \"SCORES   8/16 READY   5520 Sprues\" "
++            "yv 34 string \" #  PLAYER             SCORE  STATUS\" ",size);
++        for(int i=0;i<12;++i)
++            Q_strlcat(layout,va("yv %d %s \"%3d %-15s %7d   %s\" ",
++                49+12*i, i==10?"string2":"string", i+1, i==10?"Quartermaster99":"Boot Camp",
++                588-60*i,i<8?"READY":"SHOP"),size);
++        Q_strlcat(layout,"yv 197 string \"UP/DOWN   PAGE 1 OF 2\" yv 216 string2 \"A/RT SELECT   UNREADY\" qmdm ",size);
++        return;
++    }
++    int weapon = which==-8, ready = which==-10;
++    Q_strlcpy(layout,weapon ? "quartermaster qmweap weapon_thunderhead xv 16 " :
++        "quartermaster qmres xv 16 ",size);
++    Q_strlcat(layout,"yv 16 string2 \"MISSION COMPLETE / QUARTERMASTER\" yv 32 string2 \"219 Sprues\" ",size);
++    Q_strlcat(layout,weapon ? "yv 61 string2 \"WEAPONS 6-12/12\" " :
++        "yv 61 string2 \"Upgrades [RESUPPLY] Weapons\" ",size);
++    int rows=weapon ? ARRLEN(weapons) : ARRLEN(refills);
++    for(int i=0;i<rows;++i)
++    {
++        int focus=!ready && i==rows-1;
++        char marker=focus?'>':' ';
++        Q_strlcat(layout,va("yv %d %s ",78+i*10,focus?"string2":"string"),size);
++        if(weapon) Q_strlcat(layout,va("\"%c %-26.26s %4d\" ",marker,weapons[i],125+i*10),size);
++        else Q_strlcat(layout,va("\"%c %-13s %4d/%-3d +%3d %4d\" ",marker,refills[i],
++            i==11?5:4,i==11?6:100,i==11?1:10,20+i),size);
++    }
++    if(weapon) Q_strlcat(layout,"yv 155 string \"Includes 5 Shells\" ",size);
++    Q_strlcat(layout, ready ? "yv 192 string2 \"> Ready           Squad ready 1/2\" " :
++        "yv 192 string \"  Ready           Squad ready 1/2\" ",size);
++    Q_strlcat(layout,"yv 220 string \"LB/LT RB TABS  A/RT SELECT  START READY\" qmweapons ",size);
++    if(!weapon && !ready) Q_strlcat(layout,"qmsupply mortar ",size);
++    Q_strlcat(layout,"qmkit ",size);
++    assert(strlen(layout)<1024);
++}
++
++static void draw(int n,int seat,int which,int pad)
++{
++    static const char *const shop[] = {
++        "qmup 20000 xv 16 yv 32 string2 \"500 Sprues\" "
++        "yv 78 string2 \"> Reinforced Body       II>III    100\" "
++        "yv 91 string \"  Bandolier             0>I       50\" "
++        "yv 104 string \"  Demolition            0>I       50\" "
++        "yv 117 string \"  Field Training        0>I       50\" "
++        "yv 130 string \"  Lucky Soldier         0>I       50\" "
++        "yv 155 string \"Now   Max health 150\" yv 167 string \"Next  Max health 175\" "
++        "yv 192 string \"  Ready    Players ready 1/2\" "
++        "yv 206 string \"Select to buy +25 max HP for 100 Sprues\" qmdm ",
++        "qmperks xv 16 yv 32 string2 \"1500 Sprues\" "
++        "yv 132 string \"  Grappling Hook               250\" "
++        "yv 141 string2 \"> Crackshot                 300 *\" "
++        "yv 169 string \"33% less spread, including vehicles.\" "
++        "yv 180 string \"Perks 1/2\" yv 192 string \"  Ready\" qmdm ",
++        "qmcapperks xv 16 yv 32 string2 \"175 Sprues\" "
++        "yv 61 string2 \"PERKS 2/3       RANK         COST\" "
++        "yv 78 string \"  Crackshot      I   EQUIPPED  75\" "
++        "yv 88 string \"  Field Medic    I   EQUIPPED  75\" "
++        "yv 98 string \"  Salvage        -             50\" "
++        "yv 108 string \"  Scavenger      -             50\" "
++        "yv 118 string \"  Combat Diver   -             50\" "
++        "yv 128 string2 \"> Thermal Vision II  OWNED    125\" "
++        "yv 155 string \"Now   Aim to scan 384 units\" "
++        "yv 167 string \"Next  Aim to scan 512 units\" qmcard 6 \"Thermal Vision\" "
++        "yv 192 string \"  Ready           Squad ready 1/2\" qmweapons qmkit ",
++        "qmbagtab xv 16 yv 32 string2 \"225 Sprues\" qmdm qmspawn qmrules 39 55555 ",
++        "qmup 00000 xv 16 yv 192 string2 \"> Respawn\" qmdm qmspawn ",
++        "qmres xv 16 yv 32 string2 \"99999 Sprues\" yv 78 string2 \"> First aid         15\" "
++        "yv 192 string \"  Ready\" qmweapons qmkit ",
++    };
++    char layout[2048];
++    players=n; slot=seat; page=which;
++    int width=n>2?320:640, height=n>1?240:480;
++    x0 = seat % (640/width) * width; x1=x0+width;
++    sy0 = seat / (640/width) * height; sy1=sy0+height;
++    memset(busy,0,sizeof(busy)); count=0;
++    if (page<=-7) server_page(layout,sizeof(layout),page);
++    else if (page<0)
++        snprintf(layout,sizeof(layout),"quartermaster %s",shop[-page-1]);
++    else
++    {
++        char other[BAG_OTHER+1]; memset(other,'2',BAG_OTHER); other[BAG_OTHER]=0;
++        snprintf(layout,sizeof(layout),
++            "quartermaster qmbags %d 225 6 0 45 63 63 63 63 63 63 63 63 "
++            "1 2 3 4 1 2 3 4 \"New skin unlocked\" \"%s\" \"0000000000000000\" 0 0 0 qmdm ",
++            page,other);
++    }
++    SCR_DrawQuartermaster(layout,&cl.frame,&cl.qm_purchase,x0,sy0,width,height,pad);
++    if (!count) fail("empty page",x0,sy0,width,height);
++    checked++;
++}
++
++int main(int argc, char **argv)
++{
++    setenv("GAMEBIRD_TV_MODE","1",1);
++    viddef.width=640; viddef.height=480;
++    cls.state=ca_active; cls.realtime=3400;
++    cl.refresh_prepped=true; scr_initialized=true;
++    hud.value=1; r_hudscale=scr_gamebird_hud=&hud;
++    cl.frame.playerstate.stats[STAT_LAYOUTS]=LAYOUT_QUARTERMASTER|LAYOUT_LOCAL_SHOP;
++    quartermaster_intro.skipped=true;
++    int cases[]={-1,1,-2,8,0,BAG_WALL,BAG_ARMORY,BAG_STYLE,-3,-4,-5,-6,
++        BAG_WALL+13,BAG_ARMORY+13,BAG_DONE,BAG_TOTAL+1,-7,-8,-9,-10};
++    for(int n=1;n<=4;n*=2)
++    {
++        if(argc==2) trace=stdout;
++        for(int i=0;i<ARRLEN(cases);i+=n) {
++            if(trace) fprintf(trace,"B %d %d\n",n,i);
++            for(int seat=0;seat<n;seat++) draw(n,seat,cases[i+seat],1);
++        }
++        trace=NULL;
++        for(int seat=0;seat<n;seat++) for(int i=0;i<ARRLEN(cases);i++)
++            for(int pad=0;pad<2;pad++) draw(n,seat,cases[i],pad);
++    }
++    fprintf(stderr,"%d TV shop views, %d layout violations\n",checked,errors);
++    return errors!=0;
++}
