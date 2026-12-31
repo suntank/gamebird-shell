@@ -23,7 +23,7 @@ bash tools/kit/platoon/build-arm.sh
 sha256sum ../quake2
 ```
 
-The trial binary SHA-256 is `4b4e9851928645865987bd2a8dd98c9f3aed194762116bfe21e5ee59fa585e60`. To build directly from the pinned upstream revision, start with a clean checkout and apply the three patches in order from its root.
+The trial binary SHA-256 is `4e9b89c3ac6a3a9c90fb2c03783386cf501ae7746eb604ae906b9891ae7e28bb`. To build directly from the pinned upstream revision, start with a clean checkout and apply the three patches in order from its root.
 
 ```sh
 patch -F0 -p1 < "$PATCH_DIR/physical-buttons.patch"
@@ -65,3 +65,11 @@ Open Options and verify the name grid and button assignments. The HDMI
 layouts use whole-pixel font scaling and keep text inside each player's
 visible area. Run `sh tests/screen_image/run_tv_menu_tests.sh` from the
 patched client root to check draw positions and text scaling on the host.
+
+In Zombies, spawn as an infected player with the Climbing Claw. The Hold
+hint should disappear after three seconds or when you use the claw. Check
+that landing and closing the shop leave it hidden until the next spawn.
+Check a second player's binding and the Tentacles replacement. At the end
+of a round, the winner and countdown should cover the dividers, even with
+the scoreboard button held. Check three players as well as two and four,
+since the empty fourth viewport also shares the result banner.
