@@ -3,6 +3,7 @@
   "name": "Super Nintendo",
   "rom_extensions": [".smc", ".sfc", ".zip", ".7z"],
   "launch_type": "retroarch",
+  "fallback_core": "/usr/lib/arm-linux-gnueabihf/libretro/bsnes_mercury_performance_libretro.so",
   "launch_template": "retroarch --appendconfig /home/gamebird/gamebird-shell/config/retroarch-gamebird.cfg|/home/gamebird/gamebird-shell/config/retroarch-snes.cfg|/run/gamebird-retroarch-input.cfg -L /home/gamebird/.config/retroarch/cores/mednafen_supafaust_libretro.so {rom_path}",
   "extra_args": ""
 }

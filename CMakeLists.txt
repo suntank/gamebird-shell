@@ -473,6 +473,8 @@ if(BUILD_TESTING)
       add_test(NAME ${feature}_test
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/${feature}_test.py)
     endforeach()
+    add_test(NAME kit_upgrade_test
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/kit_upgrade_test.py)
     add_test(NAME updater_test
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/updater_test.py ${CMAKE_CURRENT_SOURCE_DIR}/scripts/gamebird-updater.sh)
     if(GBSHELL_BUILD_SERVICES)

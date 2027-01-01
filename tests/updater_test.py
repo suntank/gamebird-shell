@@ -152,7 +152,7 @@ class UpdaterTest(unittest.TestCase):
         self.assertEqual([p.name for p in (work / "source/assets").rglob("*") if p.is_file()],
                          ["splash.png"])
 
-    def test_kit_shell_update_requires_both_snes_cores(self):
+    def test_kit_old_cards_require_migration_before_install(self):
         marker = self.root / "protected/etc/gamebird/kit"
         marker.parent.mkdir(parents=True)
         marker.touch()
@@ -165,19 +165,17 @@ class UpdaterTest(unittest.TestCase):
                   f'cp -r "{SOURCE.parents[1]}/config/systems.d" "{work}/config/"\n'
                   f'cp "{SOURCE.parents[1]}/config/retroarch-snes-options.cfg" "{work}/config/"')
         self.payload(Path(str(self.root / "lower") + str(self.shell)) / "build")
-        supa = self.root / "protected/data/retroarch/config/cores/mednafen_supafaust_libretro.so"
-        bsnes = self.root / "lower/usr/lib/arm-linux-gnueabihf/libretro/bsnes_mercury_performance_libretro.so"
-        for core in (supa, bsnes):
-            core.parent.mkdir(parents=True)
-            core.write_bytes(b"fixture")
-        for core in (supa, bsnes):
-            core.unlink()
-            result = self.run_updater("install")
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("SNES cores", self.status()["message"])
-            self.assertFalse(self.commands.exists())
-            core.write_bytes(b"fixture")
-            (self.state / "status").write_bytes(pending)
+        result = self.run_updater("install")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("kit support", self.status()["message"])
+        self.assertFalse(self.commands.exists())
+        # RC1-RC6 require bsnes in this file. RC7/8 check for Supafaust.
+        profile = (work / "config/systems.d/snes.json").read_text()
+        self.assertIn("bsnes_mercury_performance_libretro.so", profile)
+        self.assertIn("mednafen_supafaust_libretro.so", profile)
+        with (self.bin / "tar").open("a") as tar:
+            tar.write(f'cp "{SOURCE.parent}"/{{upgrade-kit.py,kit-components.json}} "{work}/scripts/"\n')
+        (self.state / "status").write_bytes(pending)
         result = self.run_updater("install")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("reboot", self.commands.read_text())
@@ -317,8 +315,16 @@ class UpdaterTest(unittest.TestCase):
         # Simulate an update with filtered icons and a new, untrusted logo.
         (source / "assets/system-art").mkdir()
         (source / "assets/system-art/gb-logo.png").touch()
+        (self.state / "work").mkdir()
+        (source / "scripts/upgrade-kit.py").write_text(
+            f'import sys\nopen("{self.root}/migration", "a").write(sys.argv[1]+"\\n")\n')
+        config = self.root / "protected/data/gamebird-shell/config/defaults.json"
+        config.parent.mkdir(parents=True)
+        config.write_text("personal")
         result = self.run_updater("inner", "0", "1", "a" * 40, str(source))
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(config.read_text(), "personal")
+        self.assertEqual((self.root / "migration").read_text(), "prepare\ninstall\n")
         for name in files:
             self.assertEqual((self.shell / name).read_text(), "installed " + name)
         self.assertFalse((self.shell / "assets/system-art/gb-logo.png").exists())

@@ -179,22 +179,34 @@ install_shell_payload() {
   write_status "INSTALLING GAMEBIRD" 88 0 1 1 "Installing verified build" \
     "$remote_commit"
   mkdir -p "$target" "$target/build" /data/gamebird-shell/config
-  # The kit strips theme downloads before this step. Preserve the approved
-  # factory illustrations and separately provisioned movie across --delete.
+  # RC1-RC6 strip the PNGs and require the bsnes path before handing off to
+  # this downloaded script. Provision both cores and the exact factory art
+  # from verified components before switching profiles.
   local -a factory_art=()
   if [[ -f "$kit_profile" ]]; then
+    python3 -I "$source_dir/scripts/upgrade-kit.py" install "$work_dir/kit" >>"$log_file" 2>&1
+    rm -rf "$work_dir/kit"
     factory_art=(--exclude=/assets/system-art/ --exclude=/assets/ui/tweetrix-v2.gbv)
   fi
   rsync -a --delete "${factory_art[@]}" \
     --exclude=.git --exclude=build --exclude=config --exclude=data \
     --exclude=roms --exclude=apps --exclude=/tools/gamebird-vm/ \
     "$source_dir/" "$target/"
-  rsync -a --delete "$source_dir/config/" "$target/config/"
-  rsync -a \
-    --exclude=user_settings.json --exclude=user_settings.local.json \
-    --exclude=nest.json \
-    --exclude=retroarch-input-gamebird.cfg \
-    "$source_dir/config/" /data/gamebird-shell/config/
+  # Some overlayroot versions also expose the writable bind in the chroot.
+  # Never mirror with --delete onto the owner's configuration directory.
+  if [[ ! "$target/config" -ef /data/gamebird-shell/config ]]; then
+    rsync -a --delete "$source_dir/config/" "$target/config/"
+  fi
+  # Kit profiles are migrated individually above. Keep locally edited
+  # profiles, input setup, owner settings and other persistent data intact.
+  if [[ ! -f "$kit_profile" ]]; then
+    rsync -a \
+      --exclude=user_settings.json --exclude=user_settings.local.json \
+      --exclude=nest.json \
+      --exclude=retroarch-input-gamebird.cfg \
+      "$source_dir/config/" /data/gamebird-shell/config/
+    chown -R gamebird:gamebird /data/gamebird-shell/config
+  fi
   install -m 0755 "$build_dir/gbshell" "$target/build/gbshell"
   install -m 0755 "$build_dir/gblibd" "$target/build/gblibd"
   install -m 0755 "$build_dir/gblaunch" "$target/build/gblaunch"
@@ -203,7 +215,11 @@ install_shell_payload() {
   for binary in gbshell gblibd gblaunch gbhud gbsplash; do
     cmp "$build_dir/$binary" "$target/build/$binary"
   done
-  chown -R gamebird:gamebird "$target" /data/gamebird-shell/config
+  if [[ ! -f "$kit_profile" ]]; then
+    chown -R gamebird:gamebird "$target"
+  else
+    chown -R gamebird:gamebird "$target/build"
+  fi
 
   install -D -m 0755 "$source_dir/scripts/gamebird-updater.sh" \
     /usr/local/lib/gamebird/gamebird-updater
@@ -233,6 +249,14 @@ install_shell_payload() {
 inner_install() {
   local os_count=$1 shell_update=$2 remote_commit=$3 source_dir=$4
   export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a
+
+  # Keep this in the downloaded inner phase. The running updater on older
+  # cards knows nothing about the additional cores or the screensaver.
+  if (( shell_update == 1 )) && [[ -f "$kit_profile" ]]; then
+    write_status "DOWNLOADING" 18 "$os_count" 1 1 "Checking Game Bird components" "$remote_commit"
+    mkdir -m 0700 "$work_dir/kit"
+    python3 -I "$source_dir/scripts/upgrade-kit.py" prepare "$work_dir/kit" >>"$log_file" 2>&1
+  fi
 
   if (( os_count > 0 )); then
     write_status "DOWNLOADING" 20 "$os_count" "$shell_update" 1 \
@@ -334,18 +358,13 @@ install_updates() {
     if [[ -f "$kit_profile" ]]; then
       rm -f "$work_dir/gamebird-shell.tar.gz"
       rm -f "$source_dir"/assets/system-art/*.png "$source_dir"/assets/ui/systemback.{png,rgb565}
-      if [[ ! -f "$source_dir/scripts/install-setup.py" ]] ||
+      if [[ ! -f "$source_dir/scripts/install-setup.py" ||
+            ! -s "$source_dir/scripts/upgrade-kit.py" ||
+            ! -s "$source_dir/scripts/kit-components.json" ]] ||
          ! grep -Fxq "kit_profile_version=$kit_profile_version" "$source_dir/scripts/gamebird-updater.sh" ||
          ! grep -Fq -- '-L /home/gamebird/.config/retroarch/cores/mednafen_supafaust_libretro.so ' "$source_dir/config/systems.d/snes.json" ||
          [[ ! -s "$source_dir/config/retroarch-snes-options.cfg" ]]; then
         write_status "ERROR" 0 "$os_count" 0 0 "Shell release lacks Game Bird kit support"
-        return 1
-      fi
-      # Shell updates supply profiles only. Both SNES cores must already
-      # exist on the persistent volumes before replacing those profiles.
-      if [[ ! -s /data/retroarch/config/cores/mednafen_supafaust_libretro.so ||
-            ! -s "$lower_root/usr/lib/arm-linux-gnueabihf/libretro/bsnes_mercury_performance_libretro.so" ]]; then
-        write_status "ERROR" 0 "$os_count" 0 0 "Install the kit SNES cores before updating"
         return 1
       fi
     fi

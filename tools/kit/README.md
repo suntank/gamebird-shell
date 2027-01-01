@@ -22,8 +22,33 @@ The protected staging step copies only the eight console PNGs in
 Both factory receipts include the icons. The image checker reads each
 installed file and compares it to the same off-card list. The writable
 `gamebird-shell/data/system-art` directory must be present and empty.
-The kit installer preserves the factory art across shell updates. Older
-kits without these factory illustrations keep their existing fallbacks.
+The kit installer preserves the factory art across shell updates. The downloaded
+installer supplies the verified originals on older kits that lack them.
+
+### Maintaining the RC8 update path
+
+RC1 through RC6 look for the bsnes core name in systems.d/snes.json
+before running the downloaded installer. Keep that fallback metadata and
+the Supafaust launch template. RC7 and RC8 check for Supafaust and its
+options file. All of these original updaters remove downloaded system
+PNGs. The new installer therefore fetches the approved icons with the
+emulator components inside the protected update step.
+
+Use `python3 tools/kit/package-upgrade.py PATH_TO_RC8.img EMPTY_OUTPUT_DIR`
+to reproduce the two downloads from the verified factory disk. The file
+manifest in scripts/kit-components.json gives the desired SHA-256 first,
+then any prior factory digests eligible for replacement. Keep source,
+licenses and rebuild instructions together with the binaries. The separate
+component revision also includes tools/psx/motion.c and build.sh.
+
+The installer pins a Git commit and both download hashes. Publish and
+verify these component files before promoting a shell revision that uses
+them. The animation is requested only when missing. Keep custom console
+art in the personal override directory. The migration checks installed
+cores, rejects unexpected replacements and updates only stock profiles
+or missing files. A failed component write rolls back files from that
+step. OS package changes and the later shell installation are separate.
+Check both the old and new installer gates when changing these profiles.
 
 Use the checker from the matching source revision for older candidates.
 To verify the menu and both staging paths on a host, run the following

@@ -648,11 +648,29 @@ offering the same update again. A failed reboot offers **A:Restart** without
 rebuilding. Timestamped stages and command output remain in
 `/data/gamebird-update/update.log`.
 
-Older consoles need the repaired updater installed once from an updated copy
+Pre-kit consoles without the downloaded installer handoff need the repaired
+updater installed once from an updated copy
 of this repository using `sudo ./scripts/install-updater.sh`. That installs the
 updater into both roots; it does not build the shell or mark the checkout's
 commit as installed. Then check/install through the update screen. An older
 unverified shell may show **Installed: Unknown** until its first verified update.
+
+### Upgrading RC1 through RC7 cards
+
+On an existing factory kit, connect power and Wi-Fi and open **Tools → System
+Update**. Refresh with **X** if the offer predates the new release. **A**
+installs the offered games and system software. Use **Nest → Game updates**
+to check for Plastic Platoon Demo 0.1.1 separately. Existing save directories
+stay in place. A shell update alone never replaces an installed game.
+
+The installer checks for missing components before changing profiles. Older
+cards may download an additional 77 MB for the cores, sources, art and idle
+animation. Leave extra space for OS packages and the local shell build.
+Keep power connected through the automatic restart. If a core was locally
+modified, the installer stops and identifies the conflict in the update log.
+It preserves customized emulator profiles. Use Launch Options to select
+bsnes for a save state created with that core. Save states may not work
+across cores. Keep a backup of the card before any OS upgrade.
 
 The GitHub repository must be anonymously readable for retail consoles to
 discover and download shell builds. Do not ship a reusable private-repository
